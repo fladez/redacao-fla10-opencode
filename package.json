@@ -1,0 +1,33 @@
+{
+  "name": "redacao-virtual",
+  "private": true,
+  "packageManager": "pnpm@10.33.2",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "build": "turbo run build",
+    "worker": "turbo run worker --filter=@newsroom/pipeline",
+    "start": "turbo run start --filter=@newsroom/pipeline",
+    "local": "turbo run local --filter=@newsroom/pipeline",
+    "dashboard": "tsx apps/dashboard/src/server.ts",
+    "sync": "turbo run sync --filter=@newsroom/knowledge-scripts",
+    "seed": "turbo run seed --filter=@newsroom/knowledge-scripts",
+    "memoria:backfill": "turbo run backfill --filter=@newsroom/pipeline",
+    "publicar:export": "turbo run publicar:export --filter=@newsroom/pipeline",
+    "publicar:enviar": "turbo run publicar:enviar --filter=@newsroom/pipeline",
+    "db:init": "tsx scripts/pg.ts init",
+    "db:start": "tsx scripts/pg.ts start",
+    "db:stop": "tsx scripts/pg.ts stop",
+    "db:status": "tsx scripts/pg.ts status"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.10",
+    "embedded-postgres": "^18.6.0-beta.19",
+    "pg": "^8.13.0",
+    "turbo": "^2.1.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "@embedded-postgres/darwin-x64", "@embedded-postgres/darwin-arm64"]
+  }
+}

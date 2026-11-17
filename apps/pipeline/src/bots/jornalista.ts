@@ -1,0 +1,283 @@
+import { chatJSON } from '../lib/llm';
+import { loadKnowledgeFile } from '../lib/knowledge';
+import { searchKnowledge } from '../lib/rag';
+import { track } from '../lib/logger';
+import { FORMATOS } from '../lib/formatos';
+import { contarPalavras, faixaDoDossie, normalizarFormatacao, verificarRepeticoes } from '../lib/checagens';
+import { DraftLLMSchema, ExpansaoSchema } from './schemas';
+import { EXEMPLO_DRAFT } from './exemplos';
+import type { Draft, Dossie, Fato, Pauta } from '@newsroom/types';
+
+function buildHtmlBody(secoes: Array<{ subtitulo?: string; paragrafos: string[] }>): string {
+  let html = '';
+  for (const secao of secoes) {
+    if (secao.subtitulo) {
+      html += `<h3>${secao.subtitulo}</h3><br>\n`;
+    }
+    for (const p of secao.paragrafos) {
+      html += `${p}<br><br>\n`;
+    }
+  }
+  return html.trim();
+}
+
+function normalizarFato(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * O apurador às vezes entrega o mesmo fato duas vezes (fontes diferentes). Isso
+ * entra no prompt como material novo e volta como repetição no texto.
+ */
+function fatosUnicos(fatos: Fato[]): Fato[] {
+  const vistos = new Set<string>();
+  return fatos.filter((fato) => {
+    const chave = normalizarFato(fato.descricao);
+    if (!chave || vistos.has(chave)) return false;
+    vistos.add(chave);
+    return true;
+  });
+}
+
+function contarRepeticoes(corpo: string): number {
+  return verificarRepeticoes(corpo).length;
+}
+
+/**
+ * Jornalista — escreve a matéria com base no dossiê apurado.
+ * O estilo e a estrutura seguem o formato escolhido.
+ */
+export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
+  const inicio = Date.now();
+  const formato = FORMATOS[pauta.formato];
+
+  const [identidade, estilo, modeloFormato, exemplos] = await Promise.all([
+    loadKnowledgeFile('identidade/identidade-editorial.md'),
+    loadKnowledgeFile('manual/estilo-e-formatacao.md'),
+    loadKnowledgeFile(formato.arquivo),
+    searchKnowledge(`exemplos de matérias no formato ${pauta.formato}`, 3, 'exemplos/pautas/'),
+  ]);
+
+  const fatosConfirmados = fatosUnicos(
+    dossie.fatos.filter((f) => f.categoria === 'confirmada' || f.categoria === 'contexto'),
+  );
+  const fatosAtribuidos = fatosUnicos(dossie.fatos.filter((f) => f.categoria === 'atribuida'));
+
+  const faixa = faixaDoDossie(formato.extensao, dossie);
+  const metaPalavras = faixa
+    ? `O corpo DEVE ter entre ${faixa.min} e ${faixa.max} palavras. ` +
+      `Abaixo de ${faixa.min} palavras o texto é rejeitado na revisão.` +
+      (faixa.limitada
+        ? ` O dossiê só sustenta esse tamanho: não estique o texto repetindo fatos.`
+        : '')
+    : '';
+  const secoesSugeridas = faixa
+    ? Math.max(3, Math.min(7, Math.round(faixa.max / 200)))
+    : 0;
+
+  const modeloEscrita = process.env.LLM_MODEL_JORNALISTA;
+
+  const { data, tokens, costUsd, model } = await chatJSON({
+    schema: DraftLLMSchema,
+    maxTokens: 6000,
+    model: modeloEscrita,
+    messages: [
+      {
+        role: 'system',
+        content: [
+          'Você é o Jornalista da Redação Fla10.',
+          `Escreva uma matéria no formato ${pauta.formato}.`,
+          'Use EXCLUSIVAMENTE os fatos confirmados e de contexto do dossiê.',
+          'Informações atribuídas devem ser identificadas como tais.',
+          'Nunca invente fatos, números, declarações ou cenas.',
+          'Nunca crie citações, comunicados ou falas entre aspas que não estejam nas citações disponíveis.',
+          'Nunca escreva sobre o dossiê, as fontes ou as lacunas da apuração: o leitor quer o fato narrado.',
+          'Se alguma informação faltar, omita-a; não comente a ausência nem escreva "o material não informa".',
+          'Proibido escrever "os dados disponíveis", "o material fornecido" ou "as fontes disponíveis":',
+          'fale do clube, da competição e do jogo. Se algo não foi divulgado, diga isso em uma frase',
+          'direta sobre o clube ("O Coritiba ainda não divulgou a escalação"), nunca sobre a apuração.',
+          'No título e no subtítulo, só prometa "escalação" quando o dossiê trouxer o time completo;',
+          'com nomes parciais, escreva "desfalques" ou omita a palavra.',
+          ...(pauta.formato === 'onde_assistir'
+            ? [
+                'Em onde_assistir, canais de TV/streaming aparecem somente no bloco final "Onde assistir"',
+                'e na fichaTecnica. O resumoParaIa segue a mesma regra e não nomeia canais.',
+              ]
+            : []),
+          'Use todos os fatos confirmados e de contexto disponíveis.',
+          metaPalavras,
+          metaPalavras
+            ? `Organize em cerca de ${secoesSugeridas} seções; cada uma com 2 a 4 parágrafos.`
+            : '',
+          'Cada seção acrescenta um eixo novo: não repita a mesma tese com outras palavras.',
+          'Data, horário, estádio e transmissão entram uma vez no serviço e na ficha técnica:',
+          'não reabra esses dados em cada seção.',
+          'Cite a lista de escalação em uma única seção; nas demais, fale do setor ou da mudança,',
+          'sem repetir os nomes.',
+          'Apresente cada dado (pontuação, posição, desfalque) uma vez: no fechamento, conclua',
+          'sem reafirmar os mesmos números.',
+          'Não avalie fase, momento ou favoritismo ("má fase", "em alta", "favorito"):',
+          'descreva o que os fatos mostram (resultado, posição, desfalque).',
+          'Todo parágrafo traz um dado novo; não gaste parágrafo repetindo o anterior.',
+          'Nunca transforme o título de uma reportagem-fonte em frase da matéria:',
+          'o leitor quer o fato, não a manchete de onde ele veio.',
+          'Não repita o mesmo número, a mesma expressão nem a mesma ideia em seções diferentes.',
+          'Inclua fichaTecnica apenas em formatos de jogo (onde_assistir, pre_jogo, pos_jogo); nos demais, omita a chave.',
+          'Não invente partidas, adversários, datas ou transmissões.',
+          'Formatação Fla10: subtítulos internos em <h3>, um <br> após cada </h3>,',
+          'e <br><br> ao fim de cada parágrafo do corpo.',
+          'Preencha o campo resumoParaIa com 2 a 3 frases; não inclua o resumo no corpo.',
+          'Preencha o pacote SEO completo nos campos próprios, fora do corpo.',
+          'Responda em JSON com seções (subtitulo opcional + paragrafos).\n' +
+          'Exemplo de saída (JSON):\n' +
+          EXEMPLO_DRAFT,
+        ].join('\n'),
+      },
+      {
+        role: 'user',
+        content: [
+          `Pauta: ${pauta.tituloProvisorio}`,
+          `Ângulo: ${pauta.angulo}`,
+          `Formato: ${pauta.formato} — ${formato.descricao}`,
+          `Extensão de referência: ${
+            faixa?.limitada
+              ? `${faixa.min}–${faixa.max} palavras (a extensão editorial do formato é ${
+                  formato.extensao ?? 'maior'
+                }, mas o dossiê sustenta menos)`
+              : (formato.extensao ?? '')
+          }`,
+          '',
+          'Identidade editorial:',
+          identidade,
+          '',
+          'Estilo e formatação:',
+          estilo,
+          '',
+          'Modelo do formato:',
+          modeloFormato,
+          '',
+          'Exemplos de matérias (few-shot):',
+          exemplos.length ? exemplos.join('\n---\n') : '(não disponível)',
+          '',
+          'Fatos confirmados e de contexto:',
+          fatosConfirmados.map((f) => `- ${f.descricao}`).join('\n'),
+          '',
+          'Informações atribuídas (identificar como tais):',
+          fatosAtribuidos.map((f) => `- ${f.descricao}`).join('\n'),
+          '',
+          'Citações disponíveis:',
+          dossie.citacoes.join('\n'),
+        ].join('\n'),
+      },
+    ],
+  });
+
+  let secoes = data.secoes;
+  let tokensTotal = tokens;
+  let costTotal = costUsd;
+  let modeloFinal = model;
+
+  // Segunda passada: o modelo tende a entregar texto curto mesmo com a faixa no prompt.
+  if (faixa) {
+    for (let tentativa = 1; tentativa <= 2; tentativa++) {
+      const atualHtml = buildHtmlBody(secoes);
+      const atual = contarPalavras(atualHtml);
+      if (atual >= faixa.min) break;
+
+      console.log(
+        `[jornalista] texto curto (${atual} palavras): expansão ${tentativa} para ${faixa.min}+`,
+      );
+      try {
+        const expansao = await chatJSON({
+          schema: ExpansaoSchema,
+          maxTokens: 9000,
+          model: modeloEscrita,
+          messages: [
+            {
+              role: 'system',
+              content: [
+                'Você é o Jornalista da Redação Fla10.',
+                `O texto tem ${atual} palavras e precisa ter pelo menos ${faixa.min}.`,
+                `Faltam ${faixa.min - atual} palavras.`,
+                'Expanda cada seção com informação que já está nos fatos fornecidos:',
+                'mecanismo, consequência, contexto histórico e comparação.',
+                'Proibido inventar fatos, números, declarações ou cenas novas.',
+                'Proibido criar citações, comunicados ou falas entre aspas:',
+                'só use citação que já esteja nos fatos fornecidos.',
+                'Proibido repetir frases, números ou a mesma tese com outras palavras.',
+                'Proibido transformar título de reportagem-fonte em frase do texto.',
+                'Se os fatos não sustentarem o tamanho, pare: texto curto é melhor que texto repetido.',
+                'Proibido escrever sobre o dossiê ou sobre informações ausentes:',
+                'narre apenas o que os fatos sustentam.',
+                'Mantenha a formatação e a ordem das seções.',
+              ].join('\n'),
+            },
+            {
+              role: 'user',
+              content: [
+                'Seções atuais:',
+                JSON.stringify(secoes, null, 2),
+                '',
+                'Fatos disponíveis (use apenas eles):',
+                [...fatosConfirmados, ...fatosAtribuidos].map((f) => `- ${f.descricao}`).join('\n'),
+              ].join('\n'),
+            },
+          ],
+        });
+
+        tokensTotal += expansao.tokens;
+        costTotal += expansao.costUsd;
+        modeloFinal = expansao.model;
+
+        const expandido = buildHtmlBody(expansao.data.secoes);
+        const palavrasExpandido = contarPalavras(expandido);
+        if (palavrasExpandido <= atual) break;
+
+        // Expandir não pode custar repetição: se o texto novo repete mais que o
+        // anterior, a expansão é padding e é descartada.
+        if (contarRepeticoes(expandido) > contarRepeticoes(atualHtml)) {
+          console.warn('[jornalista] expansão descartada: aumentaria a repetição');
+          break;
+        }
+
+        secoes = expansao.data.secoes;
+      } catch (err) {
+        console.warn(`[jornalista] expansão falhou: ${(err as Error).message.slice(0, 120)}`);
+        break;
+      }
+    }
+  }
+
+  const draft: Draft = {
+    pautaId: pauta.id,
+    formato: pauta.formato,
+    titulo: data.titulo,
+    subtitulo: data.subtitulo,
+    corpo: normalizarFormatacao(buildHtmlBody(secoes)),
+    resumoParaIa: data.resumoParaIa,
+    seo: data.seo,
+    fichaTecnica: data.fichaTecnica,
+    citacoes: dossie.citacoes,
+    estilo: pauta.formato,
+  };
+
+  track({
+    bot: 'jornalista',
+    storyId: pauta.id,
+    prompt: 'escrever matéria',
+    entrada: { pauta, dossie },
+    saida: draft,
+    tokensUsados: tokensTotal,
+    custoUsd: costTotal,
+    duracaoMs: Date.now() - inicio,
+    modelo: modeloFinal,
+  });
+
+  return draft;
+}

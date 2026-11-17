@@ -1,0 +1,30 @@
+# Dependências
+node_modules/
+.pnpm-store/
+
+# Build
+dist/
+*.tsbuildinfo
+
+# Turbo (cache de build)
+.turbo/
+*.log
+
+# Ambiente
+.env
+.env.local
+bot-runs.jsonl
+
+# Pacotes exportados para distribuição
+apps/pipeline/publicacoes/
+
+# SO / editores
+.DS_Store
+.idea/
+.vscode/
+
+# Banco local (PostgreSQL portátil)
+.pgdata/
+
+# Credenciais locais de integração
+.secrets/

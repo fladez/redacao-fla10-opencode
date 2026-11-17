@@ -1,0 +1,579 @@
+import { chatJSON } from '../lib/llm';
+import { z } from 'zod';
+import { loadKnowledgeFile } from '../lib/knowledge';
+import { track } from '../lib/logger';
+import { FORMATOS } from '../lib/formatos';
+import {
+  ajustarPalavraChave,
+  checarTexto,
+  contarPalavras,
+  discursoMetaNoTexto,
+  faixaDoDossie,
+  normalizarFormatacao,
+  verificarRepeticoes,
+  type Problema,
+} from '../lib/checagens';
+import { classificarConsistencia, descreverSemTrecho, trechoPresente } from '../lib/consistencia';
+import { RevisaoLLMSchema } from './schemas';
+import { EXEMPLO_REVISAO } from './exemplos';
+import type { Draft, Dossie, PacotePublicacao, RelatorioRevisao } from '@newsroom/types';
+
+function slugify(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function formatarProblemas(problemas: Problema[]): string {
+  if (problemas.length === 0) return 'Nenhum problema detectado automaticamente.';
+  return problemas
+    .map((p, i) => `${i + 1}. [${p.tipo}] ${p.trecho}\n   → ${p.sugestao}`)
+    .join('\n');
+}
+
+function juntarProblemas(a: Problema[], b: Problema[]): Problema[] {
+  const vistos = new Set<string>();
+  const resultado: Problema[] = [];
+  for (const p of [...a, ...b]) {
+    const chave = `${p.tipo}:${p.trecho.slice(0, 40).toLowerCase()}`;
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    resultado.push(p);
+  }
+  return resultado;
+}
+
+const CONECTORES = new Set([
+  'de', 'da', 'do', 'das', 'dos', 'e', 'para', 'com', 'em', 'por', 'a', 'o', 'as', 'os',
+  'no', 'na', 'nos', 'nas', 'que', 'ao', 'aos', 'à', 'às', 'sobre', 'entre', 'como', 'ou',
+]);
+
+function encurtar(texto: string, limite: number): string {
+  if (texto.length <= limite) return texto;
+
+  const corte = texto.slice(0, limite);
+  const espaco = corte.lastIndexOf(' ');
+  let base = espaco > limite * 0.6 ? corte.slice(0, espaco) : corte;
+  base = base.replace(/[\s:;,.\-–—]+$/, '');
+
+  // Não terminar em conectivo solto ("... repõe a estratégia de").
+  const palavras = base.split(' ');
+  while (palavras.length > 3 && CONECTORES.has(palavras[palavras.length - 1].toLowerCase())) {
+    palavras.pop();
+  }
+
+  return palavras.join(' ').replace(/[\s:;,.\-–—]+$/, '');
+}
+
+/**
+ * Corte de título/subtítulo só quando necessário: se a sugestão do revisor
+ * passa do limite mas o título do Jornalista já cabe, fica o do Jornalista.
+ * Truncar "… e defende a liderança" no meio deixa o título sem sentido.
+ */
+function escolherTexto(
+  sugerido: string | undefined,
+  original: string,
+  limite: number,
+): string {
+  const candidatos = [sugerido?.trim(), original.trim()].filter(
+    (texto): texto is string => Boolean(texto),
+  );
+  const dentroDoLimite = candidatos.find((texto) => texto.length <= limite);
+  if (dentroDoLimite) return dentroDoLimite;
+  const menor = candidatos.sort((a, b) => a.length - b.length)[0];
+  return encurtar(menor ?? original, limite);
+}
+
+const CorrecaoSchema = z.object({ textoRevisado: z.string() });
+
+/**
+ * Segunda passada focada nos problemas automáticos que sobreviveram à
+ * revisão. Sem isso, uma repetição ou um meta-discurso atravessa o Gate 2 com
+ * o veredito já fechado: o modelo corrige o que leu, não o que sobrou.
+ */
+async function corrigirResiduos(entrada: {
+  revisado: string;
+  residuais: Problema[];
+  formato: Draft['formato'];
+  dossie?: Dossie;
+}): Promise<{ corpo: string; tokens: number; costUsd: number; model: string } | null> {
+  try {
+    const { data, tokens, costUsd, model } = await chatJSON({
+      schema: CorrecaoSchema,
+      maxTokens: 9000,
+      model: process.env.LLM_MODEL_REVISOR,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Você é o Revisor da Redação Fla10.',
+            'A revisão anterior deixou problemas objetivos no texto.',
+            'Reescreva a matéria corrigindo TODOS os problemas listados.',
+            'Devolva em "textoRevisado" a matéria COMPLETA, com todas as seções.',
+            'Não acrescente fato novo e não comente o dossiê nem o que falta:',
+            'se uma informação não foi divulgada, diga isso em uma frase direta',
+            'sobre o clube ou a competição, ou omita.',
+            'Corte a repetição em vez de reescrevê-la com sinônimos.',
+            'Mantenha a formatação Fla10: <h3> nos subtítulos, um <br> após </h3>,',
+            '<br><br> ao fim de cada parágrafo.',
+            'Responda em JSON.',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: [
+            `Formato: ${entrada.formato}`,
+            '',
+            'Problemas a corrigir (obrigatório):',
+            formatarProblemas(entrada.residuais),
+            '',
+            'Matéria atual:',
+            entrada.revisado,
+            '',
+            ...(entrada.dossie
+              ? [
+                  'Fatos apurados (não contrariar nem acrescentar):',
+                  ...entrada.dossie.fatos.map((f) => `- [${f.categoria}] ${f.descricao}`),
+                ]
+              : []),
+          ].join('\n'),
+        },
+      ],
+    });
+    const corpo = normalizarFormatacao(data.textoRevisado || '');
+    return corpo ? { corpo, tokens, costUsd, model } : null;
+  } catch (err) {
+    console.warn(
+      `[revisor] correção de resíduos não concluída: ${(err as Error).message.slice(0, 120)}`,
+    );
+    return null;
+  }
+}
+
+/**
+ * Revisor — revisão final da matéria pronta pelo Jornalista.
+ * Combina checagens automáticas (formatação, repetição, tamanho, SEO) com a
+ * revisão de texto do modelo, e entrega a matéria pronta para o Gate 2.
+ */
+export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioRevisao> {
+  const inicio = Date.now();
+  const formato = FORMATOS[draft.formato];
+
+  const [revisao, estilo, seo, modeloFormato] = await Promise.all([
+    loadKnowledgeFile('manual/revisao-e-controle-de-qualidade.md'),
+    loadKnowledgeFile('manual/estilo-e-formatacao.md'),
+    loadKnowledgeFile('manual/seo-e-google-discover.md'),
+    loadKnowledgeFile(formato.arquivo),
+  ]);
+
+  const automaticos = checarTexto(draft.corpo, draft.formato, draft, dossie);
+  if (automaticos.length > 0) {
+    console.log(`[revisor] problemas detectados automaticamente: ${automaticos.length}`);
+  }
+
+  const faixaRevisao = faixaDoDossie(FORMATOS[draft.formato]?.extensao, dossie);
+  const alvoExtensao = faixaRevisao
+    ? `${contarPalavras(draft.corpo)} palavras. O textoRevisado deve ficar entre ` +
+      `${faixaRevisao.min} e ${faixaRevisao.max} palavras` +
+      (faixaRevisao.limitada
+        ? ' — o dossiê não sustenta mais que isso, então corte repetição em vez de manter tamanho.'
+        : ' (variação máxima de 10%).')
+    : '';
+
+  let data: z.infer<typeof RevisaoLLMSchema>;
+  let tokens = 0;
+  let costUsd = 0;
+  let model = process.env.LLM_MODEL ?? 'desconhecido';
+
+  try {
+    const resposta = await chatJSON({
+      schema: RevisaoLLMSchema,
+      maxTokens: 16000,
+      model: process.env.LLM_MODEL_REVISOR,
+      messages: [
+      {
+        role: 'system',
+        content: [
+          'Você é o Revisor da Redação Fla10.',
+          'Faça a revisão final da matéria:',
+          '- factualidade e consistência com os fatos apurados',
+          '- gramática, ortografia, repetições e redundâncias',
+          '- estrutura, título, subtítulo e abertura',
+          '- formatação Fla10: <h3> nos subtítulos, um <br> após </h3>, <br><br> ao fim de cada parágrafo',
+          '- Resumo para IA e pacote SEO completos',
+          '',
+          'Os problemas listados em "detecção automática" são objetivos e precisam ser corrigidos:',
+          'corrija todos e devolva em "problemas" apenas o que você também encontrou.',
+          'Não comente o dossiê nem o que falta: se uma informação não foi divulgada, diga isso em',
+          'uma frase direta sobre o clube ou a competição, ou omita.',
+          'Não introduza "os dados disponíveis", "o material fornecido" nem menções à apuração.',
+          'Blocos marcados como redundância aparecem literalmente repetidos: reescreva as',
+          'ocorrências seguintes com outra formulação ou corte a repetição.',
+          'Se você alterar título, subtítulo ou resumo, devolva os campos titulo, subtitulo e resumoParaIa.',
+          'Em "textoRevisado", devolva a matéria COMPLETA, com todas as seções e parágrafos, já corrigida.',
+          'Nunca resuma, nunca devolva só um trecho e nunca omita seções.',
+          'Mantenha a extensão indicada em "Extensão do corpo"; quando o texto estiver inflado por repetição, corte o excesso em vez de preservar o tamanho.',
+          'Em "tipo" use apenas: gramatica, ortografia, repeticao, redundancia, formatacao,',
+          'consistencia_fato, tom. Para problemas de apuração use consistencia_fato.',
+          'Se houver problemas graves, veredito = reprovado.',
+          'Se houver ajustes menores, veredito = ajustes e aplique-os no textoRevisado.',
+          'Exemplo de saída (JSON):\n' + EXEMPLO_REVISAO,
+          'Responda em JSON.',
+        ].join('\n'),
+      },
+      {
+        role: 'user',
+        content: [
+          `Formato: ${draft.formato} — ${formato.descricao}`,
+          '',
+          'Matéria:',
+          `Título: ${draft.titulo}`,
+          `Subtítulo: ${draft.subtitulo}`,
+          `Resumo para IA: ${draft.resumoParaIa}`,
+          '',
+          `Extensão do corpo: ${alvoExtensao}`,
+          '',
+          'Corpo:',
+          draft.corpo,
+          '',
+          ...(dossie
+            ? [
+                'Fatos apurados (a matéria não pode contrariar nem acrescentar fato novo):',
+                ...dossie.fatos.map(
+                  (f) => `- [${f.categoria}] ${f.descricao}`,
+                ),
+                '',
+              ]
+            : []),
+          'Detecção automática (corrigir obrigatoriamente):',
+          formatarProblemas(automaticos),
+          '',
+          'Checklist de revisão:',
+          revisao,
+          '',
+          'Estilo e formatação:',
+          estilo,
+          '',
+          'SEO:',
+          seo,
+          '',
+          'Modelo do formato:',
+          modeloFormato,
+        ].join('\n'),
+      },
+      ],
+    });
+
+    data = resposta.data;
+    tokens = resposta.tokens;
+    costUsd = resposta.costUsd;
+    model = resposta.model;
+  } catch (err) {
+    // Revisão que falha não deve derrubar o pipeline: entrega o texto normalizado ao Gate 2.
+    console.warn(`[revisor] revisão não concluída: ${(err as Error).message.slice(0, 120)}`);
+    const corpo = normalizarFormatacao(draft.corpo);
+    const seo = {
+      ...draft.seo,
+      palavraChavePrincipal: ajustarPalavraChave(
+        draft.seo.palavraChavePrincipal,
+        draft.titulo,
+        draft.subtitulo,
+      ),
+    };
+    const relatorio: RelatorioRevisao = {
+      draftId: draft.pautaId,
+      veredito: 'reprovado',
+      scoreQualidade: 0,
+      problemas: [
+        {
+          tipo: 'formatacao',
+          trecho: 'revisão automática indisponível',
+          sugestao: 'PENDENTE — o texto não foi revisado pelo modelo.',
+        },
+        ...automaticos.map((p) => ({ ...p, sugestao: `PENDENTE — ${p.sugestao}` })),
+      ],
+      textoRevisado: corpo,
+      pacote: {
+        pautaId: draft.pautaId,
+        titulo: draft.titulo,
+        subtitulo: draft.subtitulo,
+        slug: slugify(draft.titulo),
+        corpo,
+        resumoParaIa: draft.resumoParaIa,
+        seo,
+        fichaTecnica: draft.fichaTecnica,
+        creditos: 'Redação Fla10',
+        formato: draft.formato,
+        dataApuracao: new Date(),
+        versao: 1,
+      },
+    };
+    track({
+      bot: 'revisor',
+      storyId: draft.pautaId,
+      prompt: 'revisar matéria',
+      entrada: draft,
+      saida: relatorio,
+      tokensUsados: tokens,
+      custoUsd: costUsd,
+      duracaoMs: Date.now() - inicio,
+      modelo: model,
+    });
+    return relatorio;
+  }
+
+  const original = normalizarFormatacao(draft.corpo);
+  let revisado = normalizarFormatacao(data.textoRevisado || '');
+
+  const problemasExtras: Problema[] = [];
+
+  // Segurança: revisão que trunca ou esvazia o texto é descartada. A exceção é
+  // o corte que remove repetição: dossiê magro rende texto inflado, e enxugar
+  // é exatamente a correção esperada.
+  const palavrasOriginal = contarPalavras(original);
+  const palavrasRevisado = contarPalavras(revisado);
+  const repeticaoOriginal = verificarRepeticoes(original).length;
+  const repeticaoRevisado = verificarRepeticoes(revisado).length;
+  const acimaDoMinimo = !faixaRevisao || palavrasRevisado >= faixaRevisao.min * 0.9;
+  const corteQueCorrige =
+    repeticaoRevisado < repeticaoOriginal &&
+    acimaDoMinimo &&
+    palavrasRevisado >= palavrasOriginal * 0.5;
+
+  if (!revisado || (palavrasRevisado < palavrasOriginal * 0.7 && !corteQueCorrige)) {
+    problemasExtras.push({
+      tipo: 'formatacao',
+      trecho: `${palavrasRevisado} palavras revisadas`,
+      sugestao: 'A revisão reduziu demais o texto: mantido o corpo original normalizado.',
+    });
+    revisado = original;
+  }
+
+  // A revisão não pode trocar apuração por comentário sobre o dossiê. Sem
+  // fatos para expandir, o modelo passa a explicar o que falta ("os dados
+  // disponíveis não especificam"): isso é pior que o texto curto original.
+  const metaAntes = discursoMetaNoTexto(original);
+  const metaDepois = discursoMetaNoTexto(revisado);
+  if (metaDepois.length > metaAntes.length) {
+    problemasExtras.push({
+      tipo: 'consistencia_fato',
+      trecho: metaDepois.join('; '),
+      sugestao:
+        'A revisão introduziu comentário sobre o dossiê e as lacunas da apuração: ' +
+        'mantido o corpo original.',
+    });
+    console.log('[revisor] revisão descartada: introduziu meta-discurso');
+    revisado = original;
+  }
+
+  const tituloFinal = escolherTexto(data.titulo, draft.titulo, 65);
+  const subtituloFinal = escolherTexto(data.subtitulo, draft.subtitulo, 180);
+
+  const seoFinal = { ...draft.seo, ...(data.seo ?? {}) };
+  const palavraChaveAjustada = ajustarPalavraChave(
+    seoFinal.palavraChavePrincipal,
+    tituloFinal,
+    subtituloFinal,
+  );
+  if (palavraChaveAjustada !== seoFinal.palavraChavePrincipal) {
+    console.log(`[revisor] palavra-chave ajustada: ${palavraChaveAjustada}`);
+    seoFinal.palavraChavePrincipal = palavraChaveAjustada;
+  }
+
+  const finalDraft: Draft = {
+    ...draft,
+    titulo: tituloFinal,
+    subtitulo: subtituloFinal,
+    resumoParaIa: data.resumoParaIa?.trim() || draft.resumoParaIa,
+    seo: seoFinal,
+  };
+
+  if (tituloFinal !== (data.titulo?.trim() || draft.titulo)) {
+    console.log('[revisor] título encurtado para 65 caracteres');
+  }
+
+  // Consistência apontada antes da revisão pode já ter sido corrigida no corpo.
+  // Metadados que sobreviveram com o trecho abandonado são regenerados: a meta
+  // description é indexada pelo Google e não pode contradizer o texto.
+  const apontados = [...data.problemas, ...automaticos, ...problemasExtras];
+  const textoVisivel = [finalDraft.titulo, finalDraft.subtitulo, revisado].join('\n');
+  const apenasEmMetadados = apontados.filter(
+    (p) =>
+      p.tipo === 'consistencia_fato' &&
+      !trechoPresente(p.trecho, textoVisivel) &&
+      trechoPresente(
+        p.trecho,
+        [
+          finalDraft.seo.tituloSeo,
+          finalDraft.seo.metaDescription,
+          finalDraft.resumoParaIa,
+        ].join('\n'),
+      ),
+  );
+
+  if (apenasEmMetadados.length > 0) {
+    const evitar = [...new Set(apenasEmMetadados.map((p) => p.trecho))];
+
+    if (evitar.some((trecho) => trechoPresente(trecho, finalDraft.seo.tituloSeo))) {
+      finalDraft.seo.tituloSeo = finalDraft.titulo;
+    }
+    if (evitar.some((trecho) => trechoPresente(trecho, finalDraft.seo.metaDescription))) {
+      finalDraft.seo.metaDescription = descreverSemTrecho(
+        finalDraft.subtitulo,
+        revisado,
+        evitar,
+      );
+    }
+    if (evitar.some((trecho) => trechoPresente(trecho, finalDraft.resumoParaIa))) {
+      finalDraft.resumoParaIa =
+        descreverSemTrecho(finalDraft.subtitulo, revisado, evitar, 400) ||
+        finalDraft.subtitulo;
+    }
+    console.log('[revisor] metadados regenerados sem o trecho removido do corpo');
+  }
+
+  const avaliarResiduos = (texto: string): Problema[] =>
+    checarTexto(texto, draft.formato, finalDraft, dossie).map((p) => ({
+      ...p,
+      sugestao: `PENDENTE — ${p.sugestao}`,
+    }));  let residuais = avaliarResiduos(revisado);
+
+  // Problema automático que sobrevive à revisão ganha uma passada focada:
+  // repetição e meta-discurso não devem chegar ao Gate 2 como "PENDENTE".
+  if (residuais.length > 0) {
+    const correcao = await corrigirResiduos({
+      revisado,
+      residuais,
+      formato: draft.formato,
+      dossie,
+    });
+    if (correcao) {
+      const naoTruncou = contarPalavras(correcao.corpo) >= contarPalavras(original) * 0.7;
+      const residuaisCorrigidos = avaliarResiduos(correcao.corpo);
+      console.log(
+        `[revisor] correção de resíduos: ${residuais.length} → ` +
+          `${residuaisCorrigidos.length}${naoTruncou ? '' : ' (texto truncado)'}`,
+      );
+      if (naoTruncou && residuaisCorrigidos.length < residuais.length) {
+        tokens += correcao.tokens;
+        costUsd += correcao.costUsd;
+        model = correcao.model;
+        revisado = correcao.corpo;
+        residuais = residuaisCorrigidos;
+        console.log(
+          `[revisor] correção aplicada: ${residuais.length} problema(s) automático(s) restante(s)`,
+        );
+      } else {
+        console.log('[revisor] correção de resíduos descartada: não melhorou o texto');
+      }
+    }
+  }
+  // Formatação apontada na versão do Jornalista que não existe mais no pacote
+  // final (título encurtado, `<br>` normalizado) não deve chegar ao Gate 2 como
+  // pendência: o que continua valendo é o que a detecção automática reconhece no
+  // texto final.
+  const textosFinais = [finalDraft.titulo, finalDraft.subtitulo, revisado];
+  const apontadosValidos = data.problemas.filter(
+    (p) => p.tipo !== 'formatacao' || textosFinais.some((t) => trechoPresente(p.trecho, t)),
+  );
+  const problemas = juntarProblemas(apontadosValidos, [...problemasExtras, ...residuais]);
+
+  // Só conta como gravidade o que continua no pacote final. O modelo pode ter
+  // apontado um trecho que ele mesmo removeu na reescrita.
+  const classificacao = classificarConsistencia(
+    problemas,
+    {
+      titulo: draft.titulo,
+      subtitulo: draft.subtitulo,
+      corpo: original,
+      resumoParaIa: draft.resumoParaIa,
+      metaDescription: draft.seo.metaDescription,
+      tituloSeo: draft.seo.tituloSeo,
+    },
+    {
+      titulo: finalDraft.titulo,
+      subtitulo: finalDraft.subtitulo,
+      corpo: revisado,
+      resumoParaIa: finalDraft.resumoParaIa,
+      metaDescription: finalDraft.seo.metaDescription,
+      tituloSeo: finalDraft.seo.tituloSeo,
+    },
+  );
+  for (const resolvido of classificacao.resolvidos) {
+    resolvido.sugestao =
+      `RESOLVIDO na revisão (trecho ausente do pacote final). ${resolvido.sugestao}`;
+  }
+
+  const temFormatacaoPendente = residuais.some((p) => p.tipo === 'formatacao');
+  let veredito = data.veredito;
+  if (veredito === 'aprovado' && temFormatacaoPendente) {
+    veredito = 'ajustes';
+    console.log('[revisor] veredito ajustado: formatação pendente após a revisão');
+  }
+
+  // Problemas factuais e revisão descartada são graves: o editor humano pode
+  // aprovar mesmo assim, mas a tela precisa dizer que o texto está reprovado.
+  const consistenciaGrave = classificacao.ativos.some((p) => p.tipo === 'consistencia_fato');
+  const revisaoDescartada = problemasExtras.some((p) =>
+    p.sugestao.startsWith('A revisão reduziu demais'),
+  );
+  const tamanhoForaDaFaixa = residuais.some(
+    (p) =>
+      p.sugestao.startsWith('Abaixo do previsto') || p.sugestao.startsWith('Acima do previsto'),
+  );
+
+  if (veredito !== 'reprovado' && (consistenciaGrave || revisaoDescartada || tamanhoForaDaFaixa)) {
+    veredito = 'reprovado';
+    console.log(
+      '[revisor] veredito forçado para reprovado: ' +
+        [
+          consistenciaGrave ? 'inconsistência factual' : '',
+          revisaoDescartada ? 'revisão truncada' : '',
+          tamanhoForaDaFaixa ? 'tamanho fora da faixa' : '',
+        ]
+          .filter(Boolean)
+          .join(', '),
+    );
+  }
+
+  const pacote: PacotePublicacao = {
+    pautaId: draft.pautaId,
+    titulo: finalDraft.titulo,
+    subtitulo: finalDraft.subtitulo,
+    slug: slugify(finalDraft.titulo),
+    corpo: revisado,
+    resumoParaIa: finalDraft.resumoParaIa,
+    seo: finalDraft.seo,
+    fichaTecnica: draft.fichaTecnica,
+    creditos: 'Redação Fla10',
+    formato: draft.formato,
+    dataApuracao: new Date(),
+    versao: 1,
+  };
+
+  const relatorio: RelatorioRevisao = {
+    draftId: draft.pautaId,
+    veredito,
+    scoreQualidade: data.scoreQualidade,
+    problemas,
+    textoRevisado: revisado,
+    pacote,
+  };
+
+  track({
+    bot: 'revisor',
+    storyId: draft.pautaId,
+    prompt: 'revisar matéria',
+    entrada: draft,
+    saida: relatorio,
+    tokensUsados: tokens,
+    custoUsd: costUsd,
+    duracaoMs: Date.now() - inicio,
+    modelo: model,
+  });
+
+  return relatorio;
+}

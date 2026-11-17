@@ -1,0 +1,14 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "tasks": {
+    "build": { "outputs": ["dist/**"] },
+    "worker": { "dependsOn": ["^build"] },
+    "start": { "dependsOn": ["^build"] },
+    "local": {},
+    "sync": {},
+    "seed": {},
+    "backfill": {},
+    "publicar:export": { "cache": false },
+    "publicar:enviar": { "cache": false }
+  }
+}

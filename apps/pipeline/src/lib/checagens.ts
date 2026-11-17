@@ -1,0 +1,522 @@
+import type { Dossie, Draft } from '@newsroom/types';
+import { FORMATOS } from './formatos';
+
+export interface Problema {
+  tipo: 'gramatica' | 'ortografia' | 'repeticao' | 'redundancia' | 'formatacao' | 'consistencia_fato' | 'tom';
+  trecho: string;
+  sugestao: string;
+}
+
+const TAGS_PROIBIDAS = ['h1', 'h2', 'p', 'div', 'span', 'ul', 'ol', 'li', 'table', 'blockquote'];
+
+function textoPlano(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizar(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function contarPalavras(texto: string): number {
+  const limpo = textoPlano(texto);
+  return limpo ? limpo.split(/\s+/).length : 0;
+}
+
+function paragrafos(corpo: string): string[] {
+  return corpo
+    .split(/<br\s*\/?>\s*<br\s*\/?>/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+function frases(texto: string): string[] {
+  return textoPlano(texto)
+    .split(/(?<=[.!?])\s+/)
+    .map((f) => f.trim())
+    .filter((f) => f.length > 0);
+}
+
+/** Estrutura HTML no padrão Fla10: <h3> + <br>, parágrafos fechados com <br><br>. */
+export function verificarFormatacao(corpo: string): Problema[] {
+  const problemas: Problema[] = [];
+
+  for (const tag of TAGS_PROIBIDAS) {
+    const ocorrencia = corpo.match(new RegExp(`<${tag}[^>]*>[\\s\\S]*?</${tag}>|<${tag}[^>]*>`, 'i'));
+    if (ocorrencia) {
+      problemas.push({
+        tipo: 'formatacao',
+        trecho: ocorrencia[0].slice(0, 80),
+        sugestao: `Remover <${tag}>: o padrão Fla10 usa apenas <h3>, <b>/<i>, <br> e <br><br>.`,
+      });
+    }
+  }
+
+  const h3SemBr = corpo.match(/<h3[^>]*>[\s\S]*?<\/h3>(?!\s*<br\s*\/?>)/i);
+  if (h3SemBr) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: h3SemBr[0].slice(0, 80),
+      sugestao: 'Inserir um <br> imediatamente após o </h3>.',
+    });
+  }
+
+  const h3Vazio = corpo.match(/<h3[^>]*>\s*<\/h3>/i);
+  if (h3Vazio) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: h3Vazio[0],
+      sugestao: 'Remover subtítulo vazio.',
+    });
+  }
+
+  if (/<br\s*\/?>\s*<br\s*\/?>\s*<br\s*\/?>/i.test(corpo)) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: '<br><br><br>',
+      sugestao: 'Usar no máximo <br><br> entre parágrafos.',
+    });
+  }
+
+  if (!/<br\s*\/?>\s*<br\s*\/?>\s*$/i.test(corpo.trim())) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: corpo.trim().slice(-60),
+      sugestao: 'Encerrar o corpo com <br><br>.',
+    });
+  }
+
+  return problemas;
+}
+
+/** Correções de formatação que não dependem de julgamento editorial. */
+/** Remove seções que são campos do pacote, não partes da matéria. */
+function removerSecoesDePacote(texto: string): string {
+  return texto
+    .replace(
+      /<h[1-6][^>]*>\s*(?:resumo\s+para\s+ia|resumo\s+para\s+a\s+ia|pacote\s+seo|seo)\s*<\/h[1-6]>\s*(?:<br\s*\/?>)*[\s\S]*?(?=<h[1-6][^>]*>|$)/gi,
+      '',
+    )
+    .trim();
+}
+
+export function normalizarFormatacao(corpo: string): string {
+  let texto = removerSecoesDePacote(corpo)
+    .replace(/<h[12](\s[^>]*)?>/gi, '<h3>')
+    .replace(/<\/h[12]>/gi, '</h3>')
+    .replace(/<p(\s[^>]*)?>/gi, '')
+    .replace(/<\/p>/gi, '<br><br>')
+    .replace(/<div(\s[^>]*)?>/gi, '')
+    .replace(/<\/div>/gi, '')
+    .replace(/<strong>/gi, '<b>')
+    .replace(/<\/strong>/gi, '</b>')
+    .replace(/<em>/gi, '<i>')
+    .replace(/<\/em>/gi, '</i>')
+    .replace(/<h3[^>]*>\s*<h3[^>]*>/gi, '<h3>')
+    // Subtítulo emitido duas vezes seguidas (vício comum do modelo).
+    .replace(
+      /(<h3[^>]*>([\s\S]*?)<\/h3>\s*(?:<br\s*\/?>)+)\s*<h3[^>]*>\s*\2\s*<\/h3>\s*(?:<br\s*\/?>)+/gi,
+      '$1',
+    )
+    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>\s*<br\s*\/?>\s*<\/h3>/gi, '<h3>$1</h3><br>')
+    .replace(/<\/h3>\s*<\/h3>/gi, '</h3>')
+    .replace(/(<br\s*\/?>[\s]*){3,}/gi, '<br><br>')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+
+  // Um <br> obrigatório depois de cada subtítulo.
+  texto = texto.replace(/<h3([^>]*)>([\s\S]*?)<\/h3>\s*(?!<br)/gi, '<h3$1>$2</h3><br>');
+
+  if (!/<br\s*\/?>\s*<br\s*\/?>\s*$/i.test(texto)) texto += '<br><br>';
+
+  return texto;
+}
+
+/** Repetições e redundâncias: frases duplicadas, blocos de palavras e aberturas iguais. */
+export function verificarRepeticoes(corpo: string): Problema[] {
+  const problemas: Problema[] = [];
+  const lista = frases(corpo);
+
+  const vistas = new Map<string, string>();
+  for (const frase of lista) {
+    const chave = normalizar(frase);
+    if (chave.length < 30) continue;
+    if (vistas.has(chave)) {
+      problemas.push({
+        tipo: 'repeticao',
+        trecho: frase.slice(0, 90),
+        sugestao: 'Frase repetida no texto: remover ou reescrever a segunda ocorrência.',
+      });
+    } else {
+      vistas.set(chave, frase);
+    }
+  }
+
+  // Blocos de 7 palavras que se repetem (redundância sem frase idêntica).
+  const contagem = new Map<string, number>();
+  for (const frase of lista) {
+    const palavras = normalizar(frase).split(' ').filter(Boolean);
+    for (let i = 0; i + 7 <= palavras.length; i++) {
+      const bloco = palavras.slice(i, i + 7).join(' ');
+      contagem.set(bloco, (contagem.get(bloco) ?? 0) + 1);
+    }
+  }
+  const repetidos: string[] = [];
+  const candidatos = [...contagem.entries()]
+    .filter(([, n]) => n >= 2)
+    .sort((a, b) => b[1] - a[1]);
+
+  for (const [bloco, n] of candidatos) {
+    const palavras = new Set(bloco.split(' '));
+    // Janelas deslizantes do mesmo trecho não são problemas distintos.
+    const sobreposto = repetidos.some((ja) => {
+      const outra = new Set(ja.split(' '));
+      const comuns = [...palavras].filter((w) => outra.has(w)).length;
+      return comuns / Math.max(palavras.size, outra.size) > 0.6;
+    });
+    if (sobreposto) continue;
+
+    repetidos.push(bloco);
+    problemas.push({
+      tipo: 'redundancia',
+      trecho: bloco,
+      sugestao: `Expressão repetida ${n}×: variar a formulação ou cortar a repetição.`,
+    });
+    if (repetidos.length >= 4) break;
+  }
+
+  // Parágrafos que começam igual (tique de escrita).
+  const aberturas = new Map<string, number>();
+  for (const p of paragrafos(corpo)) {
+    const inicio = normalizar(textoPlano(p)).split(' ').slice(0, 3).join(' ');
+    if (inicio.split(' ').length < 3) continue;
+    aberturas.set(inicio, (aberturas.get(inicio) ?? 0) + 1);
+  }
+  for (const [inicio, n] of aberturas) {
+    if (n >= 3) {
+      problemas.push({
+        tipo: 'tom',
+        trecho: inicio,
+        sugestao: `${n} parágrafos começam com "${inicio}": variar as aberturas.`,
+      });
+    }
+  }
+
+  // Fechamento que repete a abertura.
+  const blocos = paragrafos(corpo);
+  if (blocos.length >= 4) {
+    const primeiro = new Set(normalizar(textoPlano(blocos[0])).split(' ').filter((w) => w.length > 3));
+    const ultimo = normalizar(textoPlano(blocos[blocos.length - 1]))
+      .split(' ')
+      .filter((w) => w.length > 3);
+    if (ultimo.length > 8) {
+      const comuns = ultimo.filter((w) => primeiro.has(w)).length;
+      if (comuns / ultimo.length > 0.75) {
+        problemas.push({
+          tipo: 'redundancia',
+          trecho: textoPlano(blocos[blocos.length - 1]).slice(0, 90),
+          sugestao: 'O fechamento repete a abertura: encerrar com informação nova.',
+        });
+      }
+    }
+  }
+
+  return problemas;
+}
+
+/** Faixa de palavras declarada para o formato, quando existir. */
+export function faixaPalavras(extensao?: string): { min: number; max: number } | null {
+  if (!extensao) return null;
+  // "2.200–2.700 palavras" → [2200, 2700]
+  const numeros = (extensao.match(/\d{1,3}(?:\.\d{3})+|\d+/g) ?? []).map((n) =>
+    Number(n.replace(/\./g, '')),
+  );
+  if (numeros.length < 2) return null;
+  return { min: Math.min(...numeros), max: Math.max(...numeros) };
+}
+
+/** Quanto um fato, uma citação ou um dado rendem de texto sem repetição. */
+const PALAVRAS_POR_FATO = 140;
+const PALAVRAS_POR_CITACAO = 45;
+const PALAVRAS_POR_DADO = 35;
+const PALAVRAS_MINIMAS = 250;
+
+/**
+ * Quanto texto o dossiê consegue sustentar.
+ *
+ * Um fato bem apurado rende um parágrafo (afirmação, mecanismo, consequência).
+ * Insistir além disso não produz apuração: produz repetição, que é justamente
+ * o vício de dossiê magro.
+ */
+export function capacidadeDoDossie(dossie: Pick<Dossie, 'fatos' | 'citacoes' | 'dados'>): number {
+  const aproveitaveis = dossie.fatos.filter(
+    (f) => f.categoria !== 'hipotese' && f.categoria !== 'nao_confirmada',
+  );
+  return (
+    aproveitaveis.length * PALAVRAS_POR_FATO +
+    dossie.citacoes.length * PALAVRAS_POR_CITACAO +
+    dossie.dados.length * PALAVRAS_POR_DADO
+  );
+}
+
+/**
+ * Faixa do formato ajustada ao dossiê.
+ *
+ * Com dossiê suficiente, vale a extensão editorial do formato. Com dossiê
+ * magro, o alvo cai para o que os fatos sustentam — melhor uma matéria mais
+ * curta do que 2.200 palavras repetindo oito fatos.
+ */
+export function faixaDoDossie(
+  extensao: string | undefined,
+  dossie?: Pick<Dossie, 'fatos' | 'citacoes' | 'dados'>,
+): { min: number; max: number; capacidade: number; limitada: boolean } | null {
+  const faixa = faixaPalavras(extensao);
+  if (!faixa) return null;
+
+  const capacidade = dossie ? capacidadeDoDossie(dossie) : Number.POSITIVE_INFINITY;
+  if (!dossie || capacidade >= faixa.min) {
+    return { ...faixa, capacidade, limitada: false };
+  }
+
+  const min = Math.max(PALAVRAS_MINIMAS, Math.floor(capacidade * 0.75));
+  const max = Math.max(min + 120, Math.min(faixa.max, Math.ceil(capacidade * 1.1)));
+  return { min, max, capacidade, limitada: true };
+}
+
+/** Tamanho previsto para o formato, considerando o que o dossiê sustenta. */
+export function verificarTamanho(
+  corpo: string,
+  formato: Draft['formato'],
+  dossie?: Pick<Dossie, 'fatos' | 'citacoes' | 'dados'>,
+): Problema[] {
+  const faixa = faixaDoDossie(FORMATOS[formato]?.extensao, dossie);
+  if (!faixa) return [];
+
+  const { min, max, limitada } = faixa;
+  const palavras = contarPalavras(corpo);
+  const referencia = limitada
+    ? `o dossiê sustenta ${min}–${max} palavras`
+    : `previsto ${min}–${max}`;
+
+  if (palavras < min * 0.85) {
+    return [
+      {
+        tipo: 'formatacao',
+        trecho: `${palavras} palavras`,
+        sugestao: `Abaixo do previsto (${referencia}): desenvolver o texto com apuração, não com repetição.`,
+      },
+    ];
+  }
+  if (palavras > max * 1.15) {
+    return [
+      {
+        tipo: 'formatacao',
+        trecho: `${palavras} palavras`,
+        sugestao: limitada
+          ? `Acima do que o dossiê sustenta (${min}–${max}): enxugar a repetição em vez de esticar o texto.`
+          : `Acima do previsto (${min}–${max}): enxugar o texto.`,
+      },
+    ];
+  }
+  return [];
+}
+
+/** Título, subtítulo, resumo e SEO dentro dos limites de exibição. */
+export function verificarMetadados(draft: Draft): Problema[] {
+  const problemas: Problema[] = [];
+  const titulo = draft.titulo.trim();
+  const subtitulo = draft.subtitulo.trim();
+  const meta = draft.seo?.metaDescription?.trim() ?? '';
+  const resumo = draft.resumoParaIa.trim();
+
+  if (titulo.length > 65) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: titulo.slice(0, 70),
+      sugestao: `Título com ${titulo.length} caracteres: cortar para até 65.`,
+    });
+  }
+  if (subtitulo.length > 180) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: subtitulo.slice(0, 70),
+      sugestao: `Subtítulo com ${subtitulo.length} caracteres: cortar para até 180.`,
+    });
+  }
+  if (meta && (meta.length < 110 || meta.length > 165)) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: meta.slice(0, 70),
+      sugestao: `Meta description com ${meta.length} caracteres: ajustar para 120–160.`,
+    });
+  }
+  if (resumo.length < 80) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: resumo.slice(0, 70),
+      sugestao: 'Resumo para IA muito curto: explicar o fato principal em 2–3 frases.',
+    });
+  }
+
+  const palavraChave = draft.seo?.palavraChavePrincipal?.trim().toLowerCase();
+  if (palavraChave) {
+    const alvo = normalizar(`${titulo} ${subtitulo}`);
+    const faltando = palavraChave
+      .split(/\s+/)
+      .map((w) => normalizar(w))
+      .filter((w) => w.length > 2 && !alvo.includes(w));
+    if (faltando.length > 0) {
+      problemas.push({
+        tipo: 'formatacao',
+        trecho: palavraChave,
+        sugestao: `Palavra-chave ausente no título/subtítulo: faltam "${faltando.join('", "')}".`,
+      });
+    }
+  }
+
+  return problemas;
+}
+
+/** Palavras sem valor de busca quando é preciso derivar a palavra-chave do título. */
+const PALAVRAS_VAZIAS = new Set([
+  'a', 'o', 'as', 'os', 'e', 'ou', 'de', 'da', 'do', 'das', 'dos', 'em', 'no', 'na',
+  'nos', 'nas', 'ao', 'aos', 'para', 'com', 'sem', 'por', 'sobre', 'entre', 'como',
+  'mais', 'menos', 'apos', 'ainda', 'onde', 'quando', 'porque', 'pelo', 'pela',
+  'pelos', 'pelas', 'este', 'esta', 'esse', 'essa', 'isso', 'aquele', 'aquela',
+  'seu', 'sua', 'seus', 'suas', 'nao', 'sim', 'uma', 'uns', 'umas',
+]);
+
+/**
+ * Mantém a palavra-chave coerente com o título final. Se o revisor encurtou o
+ * título e algum termo da palavra-chave desapareceu, o termo é descartado; se
+ * sobrar pouco, a palavra-chave é derivada do próprio título.
+ */
+export function ajustarPalavraChave(
+  palavraChave: string,
+  titulo: string,
+  subtitulo: string,
+): string {
+  const alvo = new Set(normalizar(`${titulo} ${subtitulo}`).split(' ').filter(Boolean));
+  const partes = palavraChave.trim().split(/\s+/).filter(Boolean);
+
+  const mantidas = partes.filter((parte) => {
+    const termo = normalizar(parte);
+    if (PALAVRAS_VAZIAS.has(termo)) return false;
+    return termo.length <= 2 || alvo.has(termo);
+  });
+  if (mantidas.length >= 2 || (mantidas.length === 1 && partes.length === 1)) {
+    return mantidas.join(' ').replace(/[.,;:!?]+$/, '');
+  }
+
+  const derivadas = normalizar(titulo)
+    .split(' ')
+    .filter((w) => w.length > 3 && !PALAVRAS_VAZIAS.has(w));
+  const derivada = derivadas.slice(0, 4).join(' ');
+  return derivada || palavraChave;
+}
+
+/**
+ * Discurso sobre o próprio dossiê no lugar da apuração do fato.
+ * Uma única menção ao "material disponível" já é meta-discurso; expressões
+ * fracas (o clube não informa) só contam quando dominam o texto.
+ */
+const EXPRESSOES_META_FORTES = [
+  'o dossie',
+  'o material fornecido',
+  'o material disponivel',
+  'as fontes fornecidas',
+  'as fontes disponiveis',
+  'os dados disponiveis',
+  'nao foi possivel apurar',
+];
+
+const EXPRESSOES_META_FRACAS = ['nao informa', 'nao especifica'];
+
+function contarOcorrencias(texto: string, expressao: string): number {
+  let total = 0;
+  let posicao = texto.indexOf(expressao);
+  while (posicao !== -1) {
+    total++;
+    posicao = texto.indexOf(expressao, posicao + expressao.length);
+  }
+  return total;
+}
+
+/**
+ * Expressões de meta-discurso encontradas no texto (vazio quando não há).
+ * Uma única menção ao "material disponível" já é meta-discurso; expressões
+ * fracas (o clube não informa) só contam quando dominam o texto.
+ */
+export function discursoMetaNoTexto(corpo: string): string[] {
+  const base = normalizar(textoPlano(corpo));
+  const fortes = EXPRESSOES_META_FORTES.filter((expressao) => base.includes(expressao));
+  const fracas = EXPRESSOES_META_FRACAS.reduce(
+    (total, expressao) => total + contarOcorrencias(base, expressao),
+    0,
+  );
+  return [...fortes, ...(fracas >= 3 ? [`menções a informação ausente (${fracas}x)`] : [])];
+}
+
+function verificarDiscursoMeta(corpo: string): Problema[] {
+  const encontradas = discursoMetaNoTexto(corpo);
+  if (encontradas.length === 0) return [];
+
+  return [
+    {
+      tipo: 'consistencia_fato',
+      trecho: encontradas.join('; '),
+      sugestao:
+        'O texto comenta o dossiê e as lacunas da apuração em vez de narrar o fato: ' +
+        'reescrever a matéria a partir dos fatos apurados.',
+    },
+  ];
+}
+
+/** O resumo para IA é um campo separado; não pode virar seção da matéria. */
+function verificarResumoNoCorpo(corpo: string): Problema[] {
+  const titulos = [...corpo.matchAll(/<h3[^>]*>(.*?)<\/h3>/gi)].map((m) =>
+    normalizar(textoPlano(m[1])),
+  );
+  const temResumo = titulos.some((titulo) => /^resumo( para ia)?$/.test(titulo));
+  if (!temResumo) return [];
+
+  return [
+    {
+      tipo: 'formatacao',
+      trecho: '<h3>Resumo para IA</h3>',
+      sugestao:
+        'Remover o resumo do corpo: ele é um campo separado (resumoParaIa) e não uma seção da matéria.',
+    },
+  ];
+}
+
+/** Todas as checagens automáticas de uma matéria. */
+export function checarTexto(
+  corpo: string,
+  formato: Draft['formato'],
+  draft: Draft,
+  dossie?: Pick<Dossie, 'fatos' | 'citacoes' | 'dados'>,
+): Problema[] {
+  return [
+    ...verificarResumoNoCorpo(corpo),
+    ...verificarDiscursoMeta(corpo),
+    ...verificarFormatacao(corpo),
+    ...verificarRepeticoes(corpo),
+    ...verificarTamanho(corpo, formato, dossie),
+    ...verificarMetadados(draft),
+  ].slice(0, 12);
+}
+
+export { contarPalavras, textoPlano };

@@ -1,0 +1,206 @@
+import { chatJSON } from '../lib/llm';
+import { loadKnowledgeFile } from '../lib/knowledge';
+import { searchKnowledge } from '../lib/rag';
+import { pautasSimilares, registrarPauta, type Similar } from '../lib/memoria';
+import { track } from '../lib/logger';
+import { TriagemSchema } from './schemas';
+import { EXEMPLO_TRIAGEM } from './exemplos';
+import type { Pauta } from '@newsroom/types';
+
+/** Título praticamente igual: nem chega ao modelo. */
+const LIMIAR_DUPLICADO = 0.72;
+/** Zona cinzenta: o modelo decide com o score em mãos. */
+const LIMIAR_SUSPEITA = 0.35;
+
+/**
+ * Conferidor — triagem das pautas trazidas pelo Pesquisador 1.
+ * Separa as relevantes, aplicando o rubric editorial e a prevenção de redundância.
+ */
+export async function conferir(pauta: Pauta): Promise<Pauta | null> {
+  const inicio = Date.now();
+
+  const [publicadas, reservas, redundancia, similares] = await Promise.all([
+    searchKnowledge(pauta.tituloProvisorio, 10, 'memoria/painel-de-pautas.md'),
+    searchKnowledge(pauta.tituloProvisorio, 5, 'memoria/projetos-e-pautas-reservadas.md'),
+    loadKnowledgeFile('operacao/prevencao-de-redundancia.md'),
+    pautasSimilares(pauta.tituloProvisorio, 5),
+  ]);
+
+  const duplicata = similares.find((s) => s.similaridade >= LIMIAR_DUPLICADO);
+  if (duplicata) {
+    const motivo =
+      `Duplicada de "${duplicata.titulo}" (${duplicata.origem}, ` +
+      `similaridade ${duplicata.similaridade.toFixed(2)}).`;
+    console.log(`[conferidor] pauta rejeitada: ${motivo}`);
+    await registrarPauta({
+      id: pauta.id,
+      titulo: pauta.tituloProvisorio,
+      angulo: pauta.angulo,
+      formato: pauta.formato,
+      estado: 'rejeitada',
+      motivo,
+    });
+    track({
+      bot: 'conferidor',
+      storyId: pauta.id,
+      prompt: pauta.tituloProvisorio,
+      entrada: pauta,
+      saida: { rejeitado: true, duplicado: true, similares },
+      tokensUsados: 0,
+      custoUsd: 0,
+      duracaoMs: Date.now() - inicio,
+      modelo: 'deterministico',
+    });
+    return null;
+  }
+
+  const blocoSimilares = formatarSimilares(similares);
+
+  const { data, tokens, costUsd, model } = await chatJSON({
+    schema: TriagemSchema,
+    messages: [
+      {
+        role: 'system',
+        content: [
+          'Você é o Conferidor da Redação Fla10.',
+          'Faça a triagem de uma pauta. Aplique o rubric (escala 0 a 10):',
+          '- relevancia: interesse público e impacto para o torcedor (10 = máximo)',
+          '- atualidade: ainda é notícia? (10 = fresquíssima)',
+          '- aprofundamento: existem fontes e dados suficientes? (10 = sim)',
+          '- riscoLegal: quanto MENOR melhor (0 = sem risco, 10 = risco alto de difamação/direitos).',
+          'Verifique se a pauta é duplicada em relação a publicadas e reservadas.',
+          'Há uma lista de registros com similaridade medida (0 a 1).',
+          `Acima de ${LIMIAR_SUSPEITA.toFixed(2)} é suspeita; acima de ${LIMIAR_DUPLICADO.toFixed(2)} já foi bloqueada.`,
+          'Na faixa de suspeita, compare objeto, pergunta e evidência antes de marcar duplicado.',
+          'Só marque duplicado=true se houver um registro na memória com similaridade medida',
+          `igual ou maior que ${LIMIAR_SUSPEITA.toFixed(2)}. Sem esse registro, duplicado=false.`,
+          'Notas internas e reservas não são publicações: não invente uma matéria publicada.',
+          'Critério: diferenciar matérias pelo objeto, pela pergunta e pela evidência.',
+          'Exemplo de saída (JSON):\n' + EXEMPLO_TRIAGEM,
+          'Responda em JSON.',
+        ].join('\n'),
+      },
+      {
+        role: 'user',
+        content: [
+          `Pauta: ${pauta.tituloProvisorio}`,
+          `Ângulo: ${pauta.angulo}`,
+          `Formato: ${pauta.formato}`,
+          `Editoria: ${pauta.editoria}`,
+          '',
+          'Publicadas/reservadas semelhantes:',
+          publicadas.length ? publicadas.join('\n---\n') : '(nenhuma)',
+          '',
+          'Memória editorial — registros parecidos (similaridade medida):',
+          blocoSimilares,
+          '',
+          'Reservas:',
+          reservas.length ? reservas.join('\n---\n') : '(nenhuma)',
+          '',
+          'Regra de redundância:',
+          redundancia,
+        ].join('\n'),
+      },
+    ],
+  });
+
+  const riscoAceitavel = data.riscoLegal <= 5;
+  // A memória é a fonte autoritativa da duplicidade: o modelo já inventou
+  // uma publicação inexistente ao ver notas internas. Sem similaridade
+  // medida, "duplicado" não bloqueia.
+  const temSuspeitaMedida = similares.some((s) => s.similaridade >= LIMIAR_SUSPEITA);
+  const duplicado = data.duplicado && temSuspeitaMedida;
+  if (data.duplicado && !temSuspeitaMedida) {
+    console.warn(
+      '[conferidor] modelo marcou duplicado sem similaridade medida na memória; ' +
+        'decisão ignorada para não bloquear uma pauta inédita.',
+    );
+  }
+  // A justificativa do modelo dizia "duplicada" mesmo quando o alerta foi
+  // ignorado; o Gate 1 precisa mostrar o motivo real da aprovação.
+  const justificativa =
+    data.duplicado && !temSuspeitaMedida
+      ? `${data.justificativa} (Alerta de duplicidade ignorado: sem similaridade medida na memória.)`
+      : data.justificativa;
+  const aprovada = !duplicado && data.relevancia >= 5 && riscoAceitavel;
+
+  if (!aprovada) {
+    console.log(
+      `[conferidor] pauta rejeitada: ${justificativa} ` +
+        `(relevancia=${data.relevancia}, riscoLegal=${data.riscoLegal}, duplicado=${duplicado})`,
+    );
+    await registrarPauta({
+      id: pauta.id,
+      titulo: pauta.tituloProvisorio,
+      angulo: pauta.angulo,
+      formato: pauta.formato,
+      estado: 'rejeitada',
+      motivo: justificativa,
+    });
+    track({
+      bot: 'conferidor',
+      storyId: pauta.id,
+      prompt: pauta.tituloProvisorio,
+      entrada: pauta,
+      saida: { rejeitado: true, ...data, duplicado },
+      tokensUsados: tokens,
+      custoUsd: costUsd,
+      duracaoMs: Date.now() - inicio,
+      modelo: model,
+    });
+    return null;
+  }
+
+  const score = Number(
+    ((data.relevancia + data.atualidade + data.aprofundamento + (10 - data.riscoLegal)) / 4).toFixed(1),
+  );
+
+  const triada: Pauta = {
+    ...pauta,
+    score,
+    prioridade: data.prioridade,
+    justificativa,
+    estado: 'aprovada',
+    ultimaAtualizacao: new Date(),
+  };
+
+  await registrarPauta({
+    id: pauta.id,
+    titulo: pauta.tituloProvisorio,
+    angulo: pauta.angulo,
+    formato: pauta.formato,
+    estado: 'aprovada',
+    motivo: justificativa,
+  });
+
+  track({
+    bot: 'conferidor',
+    storyId: pauta.id,
+    prompt: pauta.tituloProvisorio,
+    entrada: pauta,
+    saida: triada,
+    tokensUsados: tokens,
+    custoUsd: costUsd,
+    duracaoMs: Date.now() - inicio,
+    modelo: model,
+  });
+
+  return triada;
+}
+
+function formatarSimilares(similares: Similar[]): string {
+  const relevantes = similares.filter((s) => s.similaridade >= LIMIAR_SUSPEITA);
+  if (relevantes.length === 0) return '(nenhum registro parecido)';
+
+  return relevantes
+    .map((s) => {
+      const data = s.data.toISOString().slice(0, 10);
+      const rotulo = s.origem === 'publicacao' ? 'publicada' : 'pauta';
+      const subtitulo = s.subtitulo ? ` — ${s.subtitulo}` : '';
+      return (
+        `- ${s.similaridade.toFixed(2)} | ${rotulo} ${data} | ${s.titulo}${subtitulo} ` +
+        `(${s.formato})`
+      );
+    })
+    .join('\n');
+}

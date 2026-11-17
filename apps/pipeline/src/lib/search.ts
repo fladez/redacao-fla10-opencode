@@ -1,0 +1,313 @@
+export interface SearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+  publishedAt?: string;
+  source: string;
+  /** Texto integral do artigo, quando o provedor já o entrega. */
+  rawContent?: string;
+}
+
+const STOPWORDS = new Set([
+  'a', 'o', 'e', 'de', 'do', 'da', 'dos', 'das', 'para', 'com', 'que', 'como', 'não', 'na', 'no',
+  'nas', 'nos', 'em', 'um', 'uma', 'uns', 'umas', 'os', 'as', 'se', 'por', 'mais', 'foi', 'ser',
+  'tem', 'sua', 'seu', 'suas', 'seus', 'ao', 'aos', 'à', 'às', 'entre', 'sobre', 'após', 'antes',
+  'sem', 'até', 'também', 'ainda', 'pode', 'podem', 'deve', 'devem', 'quando', 'onde', 'qual',
+  'quais', 'isso', 'isto', 'esse', 'essa', 'este', 'esta', 'ele', 'ela', 'eles', 'elas', 'meu',
+  'minha', 'nosso', 'nossa', 'the', 'for', 'and', 'with',
+]);
+
+/** Extrai palavras-chave relevantes para uma busca. */
+export function extrairPalavrasChave(texto: string, limite = 6): string {
+  const palavras = texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 3 && !STOPWORDS.has(w));
+
+  return [...new Set(palavras)].slice(0, limite).join(' ');
+}
+
+export const DOMINIOS_EXCLUIDOS = [
+  'wikipedia.org',
+  'facebook.com',
+  'twitter.com',
+  'x.com',
+  'instagram.com',
+  'youtube.com',
+  'tiktok.com',
+  'linkedin.com',
+  'pinterest.com',
+  'threads.com',
+  'threads.net',
+  'tumblr.com',
+  'reddit.com',
+  't.co',
+  // Lojas e catálogos não são fonte de notícia.
+  'amazon.com',
+  'amazon.com.br',
+  'goodreads.com',
+  'mercadolivre.com.br',
+  'shopee.com.br',
+  'ebay.com',
+  'americanas.com.br',
+  'magazineluiza.com.br',
+];
+
+/** Domínios oficiais que podem sustentar uma fonte primária. */
+const DOMINIOS_PRIMARIOS = [
+  'flamengo.com.br',
+  'cbf.com.br',
+  'conmebol.com',
+  'fifa.com',
+  'uefa.com',
+  'premierleague.com',
+  'laliga.com',
+  'seriea.it',
+  'bundesliga.com',
+  'ligue1.com',
+  'nba.com',
+  'lnb.com.br',
+];
+
+export function dominioPrimario(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '');
+    return DOMINIOS_PRIMARIOS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
+function normalizarBusca(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Descarta resultados que não compartilham termos com a consulta.
+ * Evita que páginas fora do assunto (lojas, biografias, outro esporte)
+ * entrem no dossiê quando o provedor de busca erra o alvo.
+ */
+export function filtrarRelevantes(
+  resultados: SearchResult[],
+  consulta: string,
+): SearchResult[] {
+  const termos = [...new Set(normalizarBusca(consulta).split(' ').filter((t) => t.length > 3))];
+  if (termos.length === 0) return resultados;
+
+  const minimo = Math.min(2, termos.length);
+  return resultados.filter((r) => {
+    const alvo = normalizarBusca(`${r.title} ${r.url} ${r.snippet ?? ''}`);
+    let comuns = 0;
+    for (const termo of termos) {
+      if (alvo.includes(termo)) comuns++;
+    }
+    return comuns >= minimo;
+  });
+}
+
+/** Homepages, redes sociais e arquivos não servem de apoio para fatos. */
+/** Caminhos de loja, catálogo e anúncio: não são matéria jornalística. */
+const CAMINHO_COMERCIO =
+  /\/(marketplace|produtos?|lojas?|carrinho|checkout|comprar|anuncios?|classifieds?|catalog|ofertas?)\//i;
+
+/** Rótulos de host típicos de comércio. */
+const HOST_COMERCIO = /(^|\.)(shop|store|loja|lojas|marketplace|outlet|bazar)(\.|$)/i;
+
+export function pareceArtigo(url: string): boolean {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, '');
+    const path = u.pathname.replace(/\/$/, '');
+    if (path.length <= 1) return false;
+    if (/\.(jpg|jpeg|png|gif|webp|pdf|zip|mp4)$/i.test(path)) return false;
+    if (DOMINIOS_EXCLUIDOS.some((d) => host === d || host.endsWith(`.${d}`))) return false;
+    if (CAMINHO_COMERCIO.test(`${path}/`)) return false;
+    if (HOST_COMERCIO.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Janela de notícias (dias) usada na busca. Pautas de análise podem ampliar. */
+export function janelaNoticias(): number {
+  const bruto = Number(process.env.TAVILY_DAYS);
+  return Number.isFinite(bruto) && bruto > 0 ? bruto : 30;
+}
+
+// Textos já obtidos na busca: evita rebaixar página e mantém a verificação alinhada ao quote.
+const textoCache = new Map<string, string>();
+
+export function lembrarTexto(url: string, texto: string): void {
+  if (texto && texto.length > 200) textoCache.set(url, texto);
+}
+
+export function textoLembrado(url: string): string | undefined {
+  return textoCache.get(url);
+}
+
+export interface OpcoesBusca {
+  /**
+   * `general` alcança páginas de serviço/agenda que o índice de notícias não
+   * cobre (ex.: tabela de jogos do clube).
+   */
+  topico?: 'news' | 'general';
+  /** Restringe a busca a domínios oficiais. */
+  incluirDominios?: string[];
+}
+
+export async function searchWeb(
+  query: string,
+  maxResults = 10,
+  dias = janelaNoticias(),
+  opcoes: OpcoesBusca = {},
+): Promise<SearchResult[]> {
+  const tavilyKey = process.env.TAVILY_API_KEY;
+  if (tavilyKey) {
+    const topico = opcoes.topico ?? 'news';
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: tavilyKey,
+        query,
+        max_results: maxResults,
+        search_depth: 'advanced',
+        topic: topico,
+        // `days` só vale para notícias; agenda oficial é página estática.
+        ...(topico === 'news' ? { days: dias } : {}),
+        ...(opcoes.incluirDominios?.length
+          ? { include_domains: opcoes.incluirDominios }
+          : {}),
+        include_raw_content: 'markdown',
+        exclude_domains: DOMINIOS_EXCLUIDOS,
+      }),
+    });
+    const data = await res.json();
+    return (data.results ?? []).map((r: any) => {
+      if (r.raw_content) lembrarTexto(r.url, r.raw_content);
+      return {
+        title: r.title,
+        url: r.url,
+        snippet: r.content,
+        publishedAt: r.published_date,
+        source: safeHostname(r.url),
+        rawContent: r.raw_content ?? undefined,
+      };
+    });
+  }
+  return searchBingNews(query, maxResults);
+}
+
+function extrairUrlBing(link: string): string {
+  const decodificado = link.replace(/&amp;/g, '&');
+  const m = decodificado.match(/[?&]url=([^&]+)/);
+  return m ? decodeURIComponent(m[1]) : link;
+}
+
+export async function searchBingNews(query: string, maxResults = 10): Promise<SearchResult[]> {
+  const url = `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss`;
+  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+  const xml = await res.text();
+  const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, maxResults);
+
+  return items.map((m) => {
+    const title = decodeXml(m[1].match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '');
+    const linkBruto = decodeXml(m[1].match(/<link>([\s\S]*?)<\/link>/)?.[1] ?? '');
+    const link = extrairUrlBing(linkBruto);
+    const description = decodeXml(
+      m[1].match(/<description>([\s\S]*?)<\/description>/)?.[1] ?? '',
+    );
+
+    return {
+      title,
+      url: link,
+      snippet: description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 300),
+      source: safeHostname(link),
+    };
+  });
+}
+
+export async function searchBing(query: string, maxResults = 10): Promise<SearchResult[]> {
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss`;
+  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+  const xml = await res.text();
+  const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, maxResults);
+
+  return items.map((m) => {
+    const title = decodeXml(m[1].match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '');
+    const link = decodeXml(m[1].match(/<link>([\s\S]*?)<\/link>/)?.[1] ?? '');
+    const description = decodeXml(
+      m[1].match(/<description>([\s\S]*?)<\/description>/)?.[1] ?? '',
+    );
+
+    return {
+      title,
+      url: link,
+      snippet: description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 300),
+      source: link ? safeHostname(link) : '',
+    };
+  });
+}
+
+/** Extrai o conteúdo principal de uma página, descartando navegação e rodapé. */
+export function extrairTexto(html: string): string {
+  const limpo = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<header[\s\S]*?<\/header>/gi, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
+    .replace(/<aside[\s\S]*?<\/aside>/gi, ' ')
+    .replace(/<form[\s\S]*?<\/form>/gi, ' ');
+
+  const artigo =
+    limpo.match(/<article[\s\S]*?<\/article>/i)?.[0] ??
+    limpo.match(/<main[\s\S]*?<\/main>/i)?.[0];
+
+  const base = artigo ?? limpo;
+  const paragrafos = [...base.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+    .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((p) => p.length > 40);
+
+  if (paragrafos.length > 0) return paragrafos.join('\n');
+
+  return base.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export async function fetchPage(url: string, maxChars = 4000): Promise<string> {
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const html = await res.text();
+    return extrairTexto(html).slice(0, maxChars);
+  } catch {
+    return '';
+  }
+}
+
+function safeHostname(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
+
+function decodeXml(s: string): string {
+  return s
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}

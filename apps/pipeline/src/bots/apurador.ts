@@ -1,0 +1,298 @@
+import { chatJSON } from '../lib/llm';
+import { loadKnowledgeFile } from '../lib/knowledge';
+import { track } from '../lib/logger';
+import { verificarQuotes, fonteForaDaJanela } from '../lib/verificacao';
+import { dominioPrimario } from '../lib/search';
+import { CategorizacaoSchema, DivergenciasSchema } from './schemas';
+import { EXEMPLO_CATEGORIZACAO } from './exemplos';
+import type { Dossie, Fato } from '@newsroom/types';
+
+/**
+ * Apurador — verifica todas as informações do dossiê.
+ * Categoriza as afirmações e resolve divergências, atualizando a pesquisa.
+ */
+export async function apurar(dossie: Dossie, referencia: Date = new Date()): Promise<Dossie> {
+  const inicio = Date.now();
+
+  const [apuracao, criterios, verificacao] = await Promise.all([
+    loadKnowledgeFile('manual/apuracao-e-integridade-factual.md'),
+    loadKnowledgeFile('fontes/criterios-de-confiabilidade.md'),
+    verificarQuotes(dossie.fatos),
+  ]);
+
+  const foraJanela = dossie.fatos.map((f) => fonteForaDaJanela(f, referencia));
+
+  const verificados = verificacao.filter(Boolean).length;
+  const desatualizados = foraJanela.filter(Boolean).length;
+  console.log(`[apurador] quotes verificados: ${verificados}/${dossie.fatos.length}`);
+  if (desatualizados > 0) {
+    console.log(`[apurador] fontes fora da janela temporal: ${desatualizados}/${dossie.fatos.length}`);
+  }
+
+  const { data, tokens: t1, costUsd: c1, model: m1 } = await chatJSON({
+    schema: CategorizacaoSchema,
+    messages: [
+      {
+        role: 'system',
+        content: [
+          'Você é o Apurador da Redação Fla10.',
+          'Categorize cada afirmação do dossiê e devolva TODAS, uma a uma, sem omitir nenhuma.',
+          'Use o índice do fato conforme a lista fornecida.',
+          '- confirmada: fonte confiável apropriada ao fato',
+          '- atribuida: fonte identificável, sem confirmação independente',
+          '- contexto: fato de fundo verificado e relevante',
+          '- analise: interpretação argumentada a partir de fatos',
+          '- hipotese: possibilidade explicitamente incerta',
+          '- nao_confirmada: não pode ser afirmada como fato',
+          'Atribua um score entre 0 e 1 conforme a solidez da evidência.',
+          'Afirmação avaliativa (fase, momento, pressão, favoritismo, "em alta") não é',
+          'fato verificável: categorize como analise, nunca como confirmada. Só o fato',
+          'que a sustenta (resultado, posição, desfalque) pode ser confirmado.',
+          'Não confirme o que é apenas relato; não rebaixe um fato sem motivo.',
+          'Fato com quote VERIFICADO na fonte pode ser confirmada/atribuida.',
+          'Fato com quote NÃO VERIFICADO não pode ser confirmada nem atribuida.',
+          'sustenta: true somente se o trecho comprovar a afirmação; false se não comprovar.',
+          'Fato marcado [FORA DA JANELA TEMPORAL] tem fonte antiga demais: no máximo contexto.',
+          'Exemplo de saída (JSON):\n' + EXEMPLO_CATEGORIZACAO,
+        ].join('\n'),
+      },
+      {
+        role: 'user',
+        content: [
+          'Fatos (afirmação — trecho — verificação):',
+          ...dossie.fatos.map((f, i) => {
+            const quote = f.fontes.map((x) => x.quote).filter(Boolean).join(' | ');
+            const datas = f.fontes
+              .map((x) => x.data)
+              .filter(Boolean)
+              .join(', ');
+            return (
+              `${i} — afirmação: ${f.descricao}\n` +
+              `    trecho: ${quote || '(sem trecho)'} ` +
+              `[${verificacao[i] ? 'VERIFICADO' : 'NÃO VERIFICADO'}]` +
+              `${datas ? ` · publicado em: ${datas}` : ''}` +
+              `${foraJanela[i] ? ' [FORA DA JANELA TEMPORAL]' : ''}`
+            );
+          }),
+          '',
+          'Regras de apuração:',
+          apuracao,
+          '',
+          'Critérios de confiabilidade:',
+          criterios,
+        ].join('\n'),
+      },
+    ],
+  });
+
+  const fatos: Fato[] = dossie.fatos.map((original, indice) => {
+    // Fonte só é primária em domínio oficial; site de comércio, agregador ou
+    // biografia não pode elevar o fato a "confirmada".
+    const originalAjustado: Fato = {
+      ...original,
+      fontes: original.fontes.map((fonte) =>
+        fonte.hierarquia === 'primaria' && !dominioPrimario(fonte.url)
+          ? { ...fonte, hierarquia: 'jornalistica' }
+          : fonte,
+      ),
+    };
+
+    const categorizado = data.fatos.find((f) => f.indice === indice);
+    let categoria: Fato['categoria'] = categorizado?.categoria ?? 'nao_confirmada';
+    let score: number = categorizado?.score ?? 0;
+
+    // Regra dura: o trecho precisa estar na fonte e sustentar a afirmação.
+    const sustentado = categorizado?.sustenta ?? false;
+    if (!sustentado && (categoria === 'confirmada' || categoria === 'atribuida')) {
+      categoria = 'nao_confirmada';
+      score = Math.min(score, 0.3);
+    }
+    if (!verificacao[indice] && (categoria === 'confirmada' || categoria === 'atribuida')) {
+      categoria = 'nao_confirmada';
+      score = Math.min(score, 0.3);
+    }
+    // Quote verificado resgata fato que o modelo marcou como não confirmado.
+    if (verificacao[indice] && categoria === 'nao_confirmada') {
+      const padrao = categoriaPorHierarquia(originalAjustado);
+      categoria = padrao.categoria === 'nao_confirmada' ? 'atribuida' : padrao.categoria;
+      score = Math.max(score, padrao.score);
+    }
+
+    // Regra dura: fonte antiga demais não sustenta o fato como atual.
+    if (foraJanela[indice]) {
+      if (sustentado && verificacao[indice]) {
+        categoria = 'contexto';
+        score = Math.min(score, 0.5);
+      } else if (categoria === 'confirmada' || categoria === 'atribuida') {
+        categoria = 'nao_confirmada';
+        score = Math.min(score, 0.3);
+      }
+    }
+
+    return {
+      ...originalAjustado,
+      categoria,
+      score,
+      quoteVerificado: verificacao[indice],
+      divergencias: [],
+    };
+  });
+
+  const omitidos = dossie.fatos.length - data.fatos.length;
+  if (omitidos > 0) {
+    console.warn(
+      `[apurador] ${omitidos} fato(s) não categorizados pelo modelo; ` +
+        'aplicada categorização por hierarquia de fontes.',
+    );
+  }
+
+  const { fatos: resolvidos, divergencias, tokens: t2, costUsd: c2, model: m2 } =
+    await detectarEResolverDivergencias(fatos);
+
+  const resultado: Dossie = {
+    ...dossie,
+    fatos: resolvidos,
+  };
+
+  track({
+    bot: 'apurador',
+    storyId: dossie.pautaId,
+    prompt: 'apurar dossiê',
+    entrada: dossie,
+    saida: resultado,
+    tokensUsados: t1 + t2,
+    custoUsd: c1 + c2,
+    duracaoMs: Date.now() - inicio,
+    modelo: m2 ?? m1,
+  });
+
+  return resultado;
+}
+
+type Divergencia = Fato['divergencias'][number];
+
+async function detectarEResolverDivergencias(
+  fatos: Fato[],
+): Promise<{
+  fatos: Fato[];
+  divergencias: Divergencia[];
+  tokens: number;
+  costUsd: number;
+  model: string;
+}> {
+  const divergencias: Divergencia[] = [];
+  let tokens = 0;
+  let costUsd = 0;
+  let model = process.env.LLM_MODEL ?? process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
+
+  if (fatos.length < 2) {
+    return { fatos, divergencias, tokens, costUsd, model };
+  }
+
+  type RespostaDivergencias = {
+    data: { pares: Array<{ a: number; b: number; motivo?: string }> };
+    tokens: number;
+    costUsd: number;
+    model: string;
+  };
+  let resposta: RespostaDivergencias;
+  try {
+    resposta = await chatJSON({
+      schema: DivergenciasSchema,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Você é um apurador. Identifique pares de fatos que divergem sobre o MESMO fato específico',
+            '(ex.: placar diferente, data diferente, número contraditório).',
+            'Não considere divergência fatos que apenas mencionam a mesma equipe ou pessoa.',
+            'Retorne os pares pelos índices. Se não houver divergências, retorne lista vazia.',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content:
+            'Fatos (índice — descrição):\n' +
+            fatos.map((f, i) => `${i} — ${f.descricao}`).join('\n'),
+        },
+      ],
+    });
+  } catch (err) {
+    // Falha na comparação não deve derrubar a apuração: segue sem divergências.
+    console.warn(`[apurador] divergências não avaliadas: ${(err as Error).message.slice(0, 120)}`);
+    return { fatos, divergencias, tokens, costUsd, model };
+  }
+
+  const { data } = resposta;
+  const t = resposta.tokens;
+  const c = resposta.costUsd;
+  const m = resposta.model;
+
+  tokens += t;
+  costUsd += c;
+  model = m;
+
+  const removidos = new Set<number>();
+  // Cada divergência pertence só ao fato que venceu; antes ela era copiada
+  // para todos os fatos do dossiê.
+  const porVencedor = new Map<number, Divergencia[]>();
+  const vistas = new Set<string>();
+
+  for (const par of data.pares) {
+    const idxA = par.a;
+    const idxB = par.b;
+    if (idxA === idxB || removidos.has(idxA) || removidos.has(idxB)) continue;
+
+    const a = fatos[idxA];
+    const b = fatos[idxB];
+    if (!a || !b) continue;
+
+    const idxVencedora = a.score >= b.score ? idxA : idxB;
+    const idxPerdedora = idxVencedora === idxA ? idxB : idxA;
+    const vencedora = fatos[idxVencedora];
+    const perdedora = fatos[idxPerdedora];
+
+    const divergencia: Divergencia = {
+      versaoA: vencedora.descricao,
+      versaoB: perdedora.descricao,
+      resolucao:
+        'Prevaleceram as fontes de maior confiabilidade: ' +
+        (vencedora.fontes.map((f) => f.titulo).join(', ') || 'não informada') +
+        '.',
+    };
+
+    // O modelo costuma repetir o mesmo par em vários índices: registra uma vez.
+    const chave = `${divergencia.versaoA}|${divergencia.versaoB}`;
+    if (!vistas.has(chave)) {
+      vistas.add(chave);
+      divergencias.push(divergencia);
+      porVencedor.set(idxVencedora, [...(porVencedor.get(idxVencedora) ?? []), divergencia]);
+    }
+
+    fatos[idxVencedora] = { ...vencedora, categoria: 'confirmada' };
+    removidos.add(idxPerdedora);
+  }
+
+  const resultantes: Fato[] = [];
+  fatos.forEach((fato, indice) => {
+    if (removidos.has(indice)) return;
+    resultantes.push({ ...fato, divergencias: porVencedor.get(indice) ?? [] });
+  });
+  return { fatos: resultantes, divergencias, tokens, costUsd, model };
+}
+
+function categoriaPorHierarquia(fato: Fato): { categoria: Fato['categoria']; score: number } {
+  const hierarquias = fato.fontes.map((f) => f.hierarquia);
+  if (hierarquias.length === 0) return { categoria: 'nao_confirmada', score: 0.1 };
+
+  const TodasPrimarias = hierarquias.every((h) => h === 'primaria');
+  const soRelatos = hierarquias.every((h) => h === 'relato');
+  const soJornalisticas = hierarquias.every(
+    (h) => h === 'jornalistica' || h === 'especializada',
+  );
+
+  if (TodasPrimarias) return { categoria: 'confirmada', score: 0.95 };
+  if (soRelatos) return { categoria: 'nao_confirmada', score: 0.2 };
+  if (soJornalisticas) return { categoria: 'atribuida', score: 0.6 };
+  return { categoria: 'contexto', score: 0.5 };
+}
