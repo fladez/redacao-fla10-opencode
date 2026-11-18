@@ -65,14 +65,45 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // Serviço sozinho não sustenta o formato: `onde_assistir` tem 550–650
   // palavras e exige momento das equipes, desfalques e escalações. Sem essa
   // busca, o Jornalista só consegue repetir data/horário/local.
-  const buscaContexto =
+  // Classificação muda a cada rodada: notícia de dias atrás publica pontuação
+  // vencida. A tabela da CBF é página de serviço (linhas, não frases) e o
+  // extrator a descarta; a classificação atualizada vem em notícia recente.
+  const precisaTabela = /\b(lider|classifica|tabela|pontos|invenc|invict)/i.test(
+    `${pauta.tituloProvisorio} ${pauta.angulo}`,
+  );
+
+  const [buscaContexto, buscaTabela, buscaTabelaOficial, buscaAgenda] = await Promise.all([
     pauta.formato === 'onde_assistir'
-      ? await searchWeb(`${queryTitulo} escalações desfalques momento`, 10, dias)
-      : [];
+      ? searchWeb(`${queryTitulo} escalações desfalques momento`, 10, dias)
+      : Promise.resolve([]),
+    precisaTabela
+      ? searchWeb(`classificação Brasileirão série A ${ano} pontos`, 6, 6, {
+          topico: 'news',
+        })
+      : Promise.resolve([]),
+    precisaTabela
+      ? searchWeb(`tabela classificação Brasileirão série A ${ano}`, 4, dias, {
+          topico: 'general',
+          incluirDominios: ['cbf.com.br'],
+        })
+      : Promise.resolve([]),
+    // O próximo adversário envelhece rápido nas notícias: a agenda é a única
+    // fonte que diz qual é o jogo mais próximo e em que data.
+    precisaTabela
+      ? searchWeb(`Flamengo próximos jogos calendário ${ano}`, 6, dias, {
+          topico: 'general',
+        })
+      : Promise.resolve([]),
+  ]);
+
+  // Pauta de número atual (pontos, posição, série) não pode beber em notícia
+  // de três semanas: a janela de notícias cai para uma semana e a matéria da
+  // rodada anterior deixa de competir com a da rodada atual.
+  const diasNoticia = precisaTabela ? Math.min(dias, 7) : dias;
 
   const [buscaTitulo, buscaAngulo] = await Promise.all([
-    searchWeb(queryTitulo, 15, dias),
-    searchWeb(queryAngulo, 15, dias),
+    searchWeb(queryTitulo, 15, diasNoticia),
+    searchWeb(queryAngulo, 15, diasNoticia),
   ]);
 
   const seen = new Set<string>();
@@ -87,6 +118,11 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     ...servico.filter((r) => !dominioPrimario(r.url)),
   ];
   const relevantesContexto = filtrarRelevantes(buscaContexto, queryTitulo);
+  const relevantesTabela = [
+    ...buscaTabela.slice(0, 2),
+    ...buscaAgenda.slice(0, 1),
+    ...buscaTabelaOficial.slice(0, 1),
+  ];
   const descartados =
     buscaTitulo.length + buscaAngulo.length - relevantesTitulo.length - relevantesAngulo.length;
 
@@ -116,16 +152,25 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // Serviço primeiro: data, horário e transmissão precisam entrar no dossiê.
   // Serviço ocupa o topo, mas em onde_assistir o contexto também precisa de
   // espaço: são 550–650 palavras e o texto não se sustenta só com data e canal.
+  // A tabela oficial entra logo depois dos primeiros resultados: número de
+  // notícia anterior à última rodada não serve para pontos e posição.
   const resultados = (
     pauta.formato === 'onde_assistir'
       ? [
           ...servicoLimpo.slice(0, 2),
           ...contextoLimpo.slice(0, 3),
+          ...relevantesTabela,
           ...servicoLimpo.slice(2),
           ...tituloLimpo,
           ...anguloLimpo,
         ]
-      : [...servicoLimpo, ...tituloLimpo, ...anguloLimpo]
+      : [
+          ...tituloLimpo.slice(0, 2),
+          ...relevantesTabela.slice(0, 2),
+          ...tituloLimpo.slice(2, 4),
+          ...relevantesTabela.slice(2),
+          ...anguloLimpo,
+        ]
   )
     .filter((r) => pareceArtigo(r.url) && !seen.has(r.url) && seen.add(r.url))
     .slice(0, 10);
@@ -148,8 +193,10 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   const listaBlocos = blocos.map((b, i) => `[${i}] (${b.titulo}) ${b.frase}`).join('\n');
 
   // Onde assistir tem 550–650 palavras: com poucos fatos o texto repete
-  // data, posição e escalação. Mais fatos de contexto sustentam o tamanho.
-  const limiteFatos = pauta.formato === 'onde_assistir' ? 12 : 8;
+  // data, posição e escalação. Reportagem também precisa de matéria-prima
+  // para sustentar seções sem reafirmar a mesma tese.
+  const limiteFatos =
+    pauta.formato === 'onde_assistir' ? 12 : pauta.formato === 'reportagem' ? 10 : 8;
 
   const { data, tokens, costUsd, model } = await chatJSON({
     schema: DossieLLMSchema,
@@ -162,6 +209,25 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
           'Cada fato deve indicar os ÍNDICES das frases do texto fornecido que o sustentam.',
           'O trecho de apoio será montado automaticamente a partir dessas frases, verbatim.',
           'Não invente fatos nem índices. Se um índice não sustenta o fato, ele será descartado.',
+          'Não afirme qual é o próximo adversário sem a data do jogo na fonte: o calendário',
+          'muda a cada rodada e notícia de dias atrás ainda chama de "próximo" o adversário',
+          'que já foi enfrentado.',
+          'Série de invencibilidade é por competição: não some jogos de torneios diferentes e',
+          'não use contagem que não bata com a data da última derrota no Brasileirão.',
+          ...(precisaTabela
+            ? [
+                'Esta pauta envolve classificação: pontos, posição e saldo de gols devem vir',
+                'da classificação atualizada entre as fontes (tabela oficial quando presente).',
+                'Notícia publicada dias atrás traz a pontuação da rodada anterior — descarte',
+                'esse número, mesmo que ele apareça em mais de uma matéria.',
+                'Registre em fatos SEPARADOS os pontos e a posição do Flamengo e do vice-líder',
+                '(com o nome do clube), sempre pela tabela oficial: sem o número do rival não',
+                'é possível calcular a diferença de pontos.',
+                'Se as fontes citarem adversários diferentes como "próximo", vale o jogo com',
+                'a data mais próxima de hoje — a agenda entre as fontes traz essa data.',
+                'Sem data confirmada, não inclua o fato.',
+              ]
+            : []),
           'Classifique a hierarquia: primaria (clube, competição, documento),',
           'jornalistica (veículo com autoria), especializada (técnico/médico/jurídico),',
           'relato (redes sociais).',
@@ -191,8 +257,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
                   : []),
               ]
             : []),
-          'Exemplo de saída (JSON):\n' + EXEMPLO_DOSSIE,
-        ].join('\n'),
+          'Exemplo de saída (JSON):\n' + EXEMPLO_DOSSIE,        ].join('\n'),
       },
       {
         role: 'user',

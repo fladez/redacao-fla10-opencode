@@ -11,6 +11,7 @@ import {
   obterExecucao,
   prepararBanco,
   marcarInterrompidas,
+  liberarPautasEncerradas,
   type EstadoExecucao,
 } from './db';
 import { decidir, enfileirar, tamanhoFila } from './fila';
@@ -354,6 +355,10 @@ async function iniciar(): Promise<void> {
   const interrompidas = await marcarInterrompidas();
   if (interrompidas > 0) {
     console.log(`[dashboard] ${interrompidas} execução(ões) marcada(s) como interrompida(s).`);
+  }
+  const liberadas = await liberarPautasEncerradas();
+  if (liberadas > 0) {
+    console.log(`[dashboard] ${liberadas} pauta(s) de execução encerrada liberada(s).`);
   }
 
   const servidor = app.listen(PORTA, HOST, () => {

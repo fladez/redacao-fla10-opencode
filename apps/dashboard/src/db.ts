@@ -78,14 +78,52 @@ export async function prepararBanco(): Promise<void> {
   `);
 }
 
-/** Execuções que ficaram abertas quando o servidor caiu não podem ser retomadas. */
+/**
+ * Execuções que ficaram abertas quando o servidor caiu não podem ser retomadas.
+ * A pauta delas também não foi publicada: fica rejeitada para não bloquear,
+ * como duplicata, uma nova tentativa da mesma história.
+ */
 export async function marcarInterrompidas(): Promise<number> {
+  const { rows } = await getPool().query(
+    `WITH alvo AS (
+       UPDATE execucoes
+          SET estado = 'interrompida',
+              motivo = 'Servidor reiniciado antes da conclusão.',
+              atualizado_em = now()
+        WHERE estado IN ('na_fila', 'executando', 'aguardando_gate1', 'aguardando_gate2')
+        RETURNING pauta_id
+     ),
+     rejeitadas AS (
+       UPDATE pautas
+          SET estado = 'rejeitada',
+              motivo = COALESCE(motivo, 'Execução encerrada sem publicação.'),
+              atualizado_em = now()
+        WHERE id IN (SELECT pauta_id FROM alvo WHERE pauta_id IS NOT NULL)
+          AND estado <> 'publicada'
+        RETURNING id
+     )
+     SELECT count(*)::int AS total FROM alvo`,
+  );
+  return (rows[0]?.total as number) ?? 0;
+}
+
+/**
+ * Repara pautas que ficaram "aprovadas" em execuções já encerradas sem
+ * publicação (execução interrompida ou rejeitada): elas não podem bloquear,
+ * como duplicata, uma nova tentativa da mesma história.
+ */
+export async function liberarPautasEncerradas(): Promise<number> {
   const { rowCount } = await getPool().query(
-    `UPDATE execucoes
-        SET estado = 'interrompida',
-            motivo = 'Servidor reiniciado antes da conclusão.',
+    `UPDATE pautas p
+        SET estado = 'rejeitada',
+            motivo = COALESCE(p.motivo, 'Execução encerrada sem publicação.'),
             atualizado_em = now()
-      WHERE estado IN ('na_fila', 'executando', 'aguardando_gate1', 'aguardando_gate2')`,
+      WHERE p.estado = 'aprovada'
+        AND EXISTS (
+          SELECT 1 FROM execucoes e
+           WHERE e.pauta_id = p.id
+             AND e.estado IN ('interrompida', 'rejeitada')
+        )`,
   );
   return rowCount ?? 0;
 }

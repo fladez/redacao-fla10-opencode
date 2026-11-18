@@ -1,11 +1,69 @@
 import { chatJSON } from '../lib/llm';
 import { loadKnowledgeFile } from '../lib/knowledge';
 import { track } from '../lib/logger';
-import { verificarQuotes, fonteForaDaJanela } from '../lib/verificacao';
+import { verificarQuotes, fonteForaDaJanela, distanciaFonteDias } from '../lib/verificacao';
 import { dominioPrimario } from '../lib/search';
+import { normalizarParaBusca } from '../lib/consistencia';
 import { CategorizacaoSchema, DivergenciasSchema } from './schemas';
 import { EXEMPLO_CATEGORIZACAO } from './exemplos';
 import type { Dossie, Fato } from '@newsroom/types';
+
+const MESES =
+  'janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro';
+
+/** Alegação sobre o calendário: não se prova por notícia, só por agenda oficial. */
+export const FATO_DE_PROXIMO_JOGO =
+  /\b(?:pr[oó]xim[oa]s? (?:jogo|partida|compromisso|advers[aá]rio|desafio|rodada)|enfrentar[áa]|vai enfrentar|enfrenta|encara|joga contra|duelo contra|poder[áa]? (?:recuperar|assumir|ultrapassar)|volta a l[íi]der)\b/i;
+
+export function ehFatoDeProximoJogo(descricao: string): boolean {
+  return FATO_DE_PROXIMO_JOGO.test(descricao);
+}
+
+/**
+ * Fatos que mudam a cada rodada e, por isso, só valem com fonte recente.
+ * Série invicta, aproveitamento e posição envelhecem em dias — não em meses.
+ */
+export const FATOS_VOLATEIS =
+  /\b(invict|sem perder|sem sofrer|aproveitamento|s[ée]rie de \d+|h[áa] \d+ jogos)|(?:\bcom \d+ pontos\b)|(?:\b\d+[ºª] (?:lugar|posi[çc][ãa]o))|(?:\b(?:primeir|segund|terceir)[oa] (?:lugar|posi[çc][ãa]o))/i;
+
+/**
+ * Data por extenso citada na afirmação ("18 de novembro"), normalizada.
+ * O modelo costuma fundir a agenda com notícia antiga e trocar a data do fato.
+ */
+export function dataDaAfirmacao(texto: string): string | null {
+  const achado = normalizarParaBusca(texto).match(
+    new RegExp(`\\b(\\d{1,2}) de (${MESES})\\b`),
+  );
+  return achado ? `${Number(achado[1])} de ${achado[2]}` : null;
+}
+
+/** A data afirmada aparece no trecho que sustenta o fato? */
+export function trechoTemData(trechos: string, data: string): boolean {
+  return normalizarParaBusca(trechos).includes(data);
+}
+
+const FORCA_HIERARQUIA: Record<string, number> = {
+  primaria: 3,
+  especializada: 2,
+  jornalistica: 1,
+  relato: 0,
+};
+
+/** Força da fonte mais forte do fato (primária > especializada > notícia > relato). */
+export function forcaDoFato(fato: Fato): number {
+  return Math.max(0, ...fato.fontes.map((f) => FORCA_HIERARQUIA[f.hierarquia] ?? 0));
+}
+
+/**
+ * Em divergência, vence a fonte mais forte — clube/competição à frente de
+ * notícia. O score só desempata dentro da mesma força.
+ */
+export function escolherVencedora(a: Fato, b: Fato): 'a' | 'b' {
+  const forcaA = forcaDoFato(a);
+  const forcaB = forcaDoFato(b);
+  if (forcaA !== forcaB) return forcaA > forcaB ? 'a' : 'b';
+  return a.score >= b.score ? 'a' : 'b';
+}
 
 /**
  * Apurador — verifica todas as informações do dossiê.
@@ -53,6 +111,11 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
           'Fato com quote NÃO VERIFICADO não pode ser confirmada nem atribuida.',
           'sustenta: true somente se o trecho comprovar a afirmação; false se não comprovar.',
           'Fato marcado [FORA DA JANELA TEMPORAL] tem fonte antiga demais: no máximo contexto.',
+          'Fato que chama alguém de "próximo adversário" só é confirmada se o trecho trouxer',
+          'a data desse jogo. Notícia antiga chama de "próximo" o adversário de rodada já',
+          'jogada: sem data no trecho, categorize como nao_confirmada.',
+          'Pontuação e posição só são confirmadas se o trecho for da tabela oficial ou',
+          'trouxer a rodada a que o número se refere; caso contrário, no máximo contexto.',
           'Exemplo de saída (JSON):\n' + EXEMPLO_CATEGORIZACAO,
         ].join('\n'),
       },
@@ -118,7 +181,7 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
       score = Math.max(score, padrao.score);
     }
 
-    // Regra dura: fonte antiga demais não sustenta o fato como atual.
+    // Regra dura: source antiga demais não sustenta o fato como atual.
     if (foraJanela[indice]) {
       if (sustentado && verificacao[indice]) {
         categoria = 'contexto';
@@ -127,6 +190,31 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
         categoria = 'nao_confirmada';
         score = Math.min(score, 0.3);
       }
+    }
+
+    // Data explícita na afirmação precisa estar no trecho. O modelo funde a
+    // agenda com notícia antiga e inventa "18 de novembro" para o adversário
+    // errado; sem a data no trecho, o fato não pode ser afirmado.
+    const dataAfirmada = dataDaAfirmacao(original.descricao);
+    if (dataAfirmada && (categoria === 'confirmada' || categoria === 'atribuida')) {
+      const trechos = originalAjustado.fontes.map((f) => f.quote ?? '').join(' ');
+      if (!trechoTemData(trechos, dataAfirmada)) {
+        categoria = 'nao_confirmada';
+        score = Math.min(score, 0.25);
+      }
+    }
+
+    // Número que muda a cada rodada (série, aproveitamento) envelhece em dias:
+    // o ranking do ge publicou "12 jogos" em 26/10 e a contagem já era outra.
+    const diasFonte = distanciaFonteDias(originalAjustado, referencia);
+    if (
+      FATOS_VOLATEIS.test(original.descricao) &&
+      diasFonte !== null &&
+      diasFonte > 7 &&
+      (categoria === 'confirmada' || categoria === 'atribuida')
+    ) {
+      categoria = 'nao_confirmada';
+      score = Math.min(score, 0.25);
     }
 
     return {
@@ -146,8 +234,19 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
     );
   }
 
+  // Calendário não se prova por notícia: a matéria de dias atrás chama de
+  // "próximo" o jogo da rodada passada e, fundida com a agenda, produz
+  // adversário/data trocados. O fato é dispensável em qualquer formato — nos
+  // de serviço, o jogo está na pauta e na agenda oficial.
+  const semProximo = fatos.filter((f) => !ehFatoDeProximoJogo(f.descricao));
+  if (semProximo.length < fatos.length) {
+    console.log(
+      `[apurador] ${fatos.length - semProximo.length} fato(s) de "próximo jogo" descartado(s)`,
+    );
+  }
+
   const { fatos: resolvidos, divergencias, tokens: t2, costUsd: c2, model: m2 } =
-    await detectarEResolverDivergencias(fatos);
+    await detectarEResolverDivergencias(semProximo);
 
   const resultado: Dossie = {
     ...dossie,
@@ -247,7 +346,8 @@ async function detectarEResolverDivergencias(
     const b = fatos[idxB];
     if (!a || !b) continue;
 
-    const idxVencedora = a.score >= b.score ? idxA : idxB;
+    const idxVencedora =
+      escolherVencedora(a, b) === 'a' ? idxA : idxB;
     const idxPerdedora = idxVencedora === idxA ? idxB : idxA;
     const vencedora = fatos[idxVencedora];
     const perdedora = fatos[idxPerdedora];
@@ -269,7 +369,8 @@ async function detectarEResolverDivergencias(
       porVencedor.set(idxVencedora, [...(porVencedor.get(idxVencedora) ?? []), divergencia]);
     }
 
-    fatos[idxVencedora] = { ...vencedora, categoria: 'confirmada' };
+    // O vencedor mantém a categoria que a própria evidência sustenta: resolver
+    // a contradição não transforma fonte antiga ou relato em fato confirmado.
     removidos.add(idxPerdedora);
   }
 

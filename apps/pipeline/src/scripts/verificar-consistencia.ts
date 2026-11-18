@@ -6,7 +6,18 @@ import {
   trechoPresente,
   type PacoteTextual,
 } from '../lib/consistencia';
-import { discursoMetaNoTexto, type Problema } from '../lib/checagens';
+import {
+  discursoMetaNoTexto,
+  verificarRepeticoes,
+  verificarRessalvas,
+  type Problema,
+} from '../lib/checagens';
+import {
+  dataDaAfirmacao,
+  ehFatoDeProximoJogo,
+  escolherVencedora,
+  trechoTemData,
+} from '../bots/apurador';
 
 let falhas = 0;
 
@@ -144,6 +155,161 @@ ok(
 ok(
   discursoMetaNoTexto('<p>O Flamengo lidera o Brasileirão com 76 pontos.</p>').length === 0,
   'texto factual não é meta-discurso',
+);
+ok(
+  discursoMetaNoTexto(
+    '<p>O Flamengo soma 76 pontos e uma sequência de 11 jogos sem derrota, dado atribuído ao clube.</p>',
+  ).length > 0,
+  'detecta hesitação de apuração ("dado atribuído ao clube")',
+);
+ok(
+  discursoMetaNoTexto(
+    '<p>A informação confirmada é que os dois clubes concorrem pela liderança; ' +
+      'não é necessário atribuir ao rival uma pontuação.</p>',
+  ).length > 0,
+  'detecta "a informação confirmada" e "não é necessário atribuir"',
+);
+ok(
+  discursoMetaNoTexto(
+    '<p>A condição confirmada é a necessidade de vencer e torcer por tropeços do rival.</p>',
+  ).length > 0,
+  'detecta "condição confirmada"',
+);
+ok(
+  discursoMetaNoTexto(
+    '<p>O confronto ainda não foi disputado; por isso, o resultado não pode ser tratado como garantia.</p>',
+  ).length > 0,
+  'detecta "não pode ser tratado como"',
+);
+
+console.log('9) Data afirmada e divergência entre fontes');
+ok(
+  ehFatoDeProximoJogo('O próximo jogo do Flamengo será contra o Athletico-PR em 18 de novembro.'),
+  'reconhece fato de calendário ("próximo jogo")',
+);
+ok(
+  ehFatoDeProximoJogo('O próximo adversário do Flamengo tem histórico positivo no confronto.'),
+  'reconhece fato de calendário ("próximo adversário")',
+);
+ok(
+  !ehFatoDeProximoJogo('O Flamengo venceu o Athletico-PR por 2 a 0 no Maracanã.'),
+  'resultado de jogo não é fato de calendário',
+);
+ok(
+  ehFatoDeProximoJogo('O Palmeiras enfrenta o Santos na próxima rodada, na quarta-feira, 28.'),
+  'reconhece jogo da próxima rodada como fato de calendário',
+);
+ok(
+  ehFatoDeProximoJogo('O Flamengo poderá recuperar a liderança na segunda-feira.'),
+  'reconhece promessa de recuperar a liderança como fato de calendário',
+);
+ok(
+  dataDaAfirmacao('O próximo jogo será contra o Athletico-PR em 18 de novembro.') ===
+    '18 de novembro',
+  'extrai a data por extenso da afirmação',
+);
+ok(
+  trechoTemData('A partida será em 18 de novembro, no Maracanã.', '18 de novembro'),
+  'data presente no trecho sustenta a afirmação',
+);
+ok(
+  !trechoTemData(
+    'O próximo compromisso será nesta segunda-feira, contra o Atlético-MG.',
+    '18 de novembro',
+  ),
+  'data ausente do trecho não sustenta a afirmação',
+);
+ok(
+  escolherVencedora(
+    {
+      descricao: 'O Flamengo está invicto há 11 jogos no Brasileirão.',
+      categoria: 'confirmada',
+      score: 0.8,
+      divergencias: [],
+      fontes: [
+        {
+          url: 'https://www.flamengo.com.br/noticia',
+          titulo: 'Clube',
+          hierarquia: 'primaria',
+        },
+      ],
+    },
+    {
+      descricao: 'O Flamengo está invicto há 12 jogos no Brasileirão.',
+      categoria: 'confirmada',
+      score: 0.95,
+      divergencias: [],
+      fontes: [
+        {
+          url: 'https://ge.globo.com/noticia',
+          titulo: 'ge',
+          hierarquia: 'jornalistica',
+        },
+      ],
+    },
+  ) === 'a',
+  'fonte primária vence notícia mesmo com score menor',
+);
+ok(
+  escolherVencedora(
+    {
+      descricao: 'A',
+      categoria: 'confirmada',
+      score: 0.6,
+      divergencias: [],
+      fontes: [
+        { url: 'https://ge.globo.com/a', titulo: 'ge', hierarquia: 'jornalistica' },
+      ],
+    },
+    {
+      descricao: 'B',
+      categoria: 'confirmada',
+      score: 0.9,
+      divergencias: [],
+      fontes: [
+        { url: 'https://ge.globo.com/b', titulo: 'ge', hierarquia: 'jornalistica' },
+      ],
+    },
+  ) === 'b',
+  'mesma força: o score desempata',
+);
+
+console.log('10) Dado repetido em várias seções');
+ok(
+  verificarRepeticoes(
+    [
+      '<h3>Artilharia</h3><br><p>Viveros tem 21 gols e lidera.</p><br><br>',
+      '<h3>Disputa</h3><br><p>Com 21 gols, o colombiano segue à frente.</p><br><br>',
+      '<h3>Confronto</h3><br><p>Os 21 gols do atacante explicam a vantagem.</p><br><br>',
+    ].join(''),
+  ).some((p) => p.tipo === 'redundancia' && p.trecho.includes('21 gols')),
+  'mesmo dado em três seções vira redundância',
+);
+ok(
+  !verificarRepeticoes(
+    [
+      '<h3>Artilharia</h3><br><p>Viveros tem 21 gols e lidera.</p><br><br>',
+      '<h3>Disputa</h3><br><p>Pedro soma 20 e aparece logo atrás.</p><br><br>',
+      '<h3>Confronto</h3><br><p>O duelo entre os dois decide a ponta.</p><br><br>',
+    ].join(''),
+  ).some((p) => p.trecho.includes('21 gols')),
+  'dado citado numa seção só não é redundância',
+);
+
+console.log('11) Ressalvas genéricas');
+ok(
+  verificarRessalvas(
+    '<p>A produção recente é um recorte, sem garantir que o ritmo se repetirá. ' +
+      'As participações diretas não substituem a classificação dos goleadores.</p>',
+  ).length > 0,
+  'duas ressalvas genéricas viram problema',
+);
+ok(
+  verificarRessalvas(
+    '<p>A produção recente é um recorte, sem garantir que o ritmo se repetirá. ' +
+      'Pedro soma 20 gols, um a menos que Viveros.</p>',
+  ).length === 0,
+  'uma ressalva isolada não vira problema',
 );
 
 if (falhas > 0) {

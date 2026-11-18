@@ -13,7 +13,12 @@ import {
   verificarRepeticoes,
   type Problema,
 } from '../lib/checagens';
-import { classificarConsistencia, descreverSemTrecho, trechoPresente } from '../lib/consistencia';
+import {
+  classificarConsistencia,
+  descreverSemTrecho,
+  normalizarParaBusca,
+  trechoPresente,
+} from '../lib/consistencia';
 import { RevisaoLLMSchema } from './schemas';
 import { EXEMPLO_REVISAO } from './exemplos';
 import type { Draft, Dossie, PacotePublicacao, RelatorioRevisao } from '@newsroom/types';
@@ -112,7 +117,13 @@ async function corrigirResiduos(entrada: {
             'Você é o Revisor da Redação Fla10.',
             'A revisão anterior deixou problemas objetivos no texto.',
             'Reescreva a matéria corrigindo TODOS os problemas listados.',
-            'Devolva em "textoRevisado" a matéria COMPLETA, com todas as seções.',
+            'Devolva em "textoRevisado" a matéria COMPLETA, com todas as seções na mesma ordem.',
+            'Não resuma nem encurte a matéria: corte apenas as frases que repetem outra já',
+            'presente e mantenha os demais parágrafos como estão. O texto corrigido não pode',
+            'ficar mais de 10% menor que o original.',
+            'Quando o problema for um dado repetido em várias seções, mantenha o dado apenas',
+            'na seção que o analisa e reescreva as outras menções com informação daquela seção;',
+            'não apague parágrafos inteiros para eliminar a repetição.',
             'Não acrescente fato novo e não comente o dossiê nem o que falta:',
             'se uma informação não foi divulgada, diga isso em uma frase direta',
             'sobre o clube ou a competição, ou omita.',
@@ -210,6 +221,13 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
           'Não comente o dossiê nem o que falta: se uma informação não foi divulgada, diga isso em',
           'uma frase direta sobre o clube ou a competição, ou omita.',
           'Não introduza "os dados disponíveis", "o material fornecido" nem menções à apuração.',
+          'Elimine hesitações de apuração no corpo: "atribuído ao clube", "dado atribuído",',
+          '"a informação confirmada", "não é necessário atribuir" e "não pode ser tratado como".',
+          'Se o dado foi divulgado pelo clube, escreva "segundo o clube" ou apenas afirme o fato.',
+          'Frases que apenas comentam o que um número não prova (a série não explica cada jogo,',
+          'o saldo sozinho não explica a campanha) são redundância: corte-as.',
+          'Não anuncie o futuro como incerto ("o resultado não pode ser tratado como garantia"):',
+          'basta dizer que o jogo ainda será disputado.',
           'Blocos marcados como redundância aparecem literalmente repetidos: reescreva as',
           'ocorrências seguintes com outra formulação ou corte a repetição.',
           'Se você alterar título, subtítulo ou resumo, devolva os campos titulo, subtitulo e resumoParaIa.',
@@ -439,45 +457,70 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
     checarTexto(texto, draft.formato, finalDraft, dossie).map((p) => ({
       ...p,
       sugestao: `PENDENTE — ${p.sugestao}`,
-    }));  let residuais = avaliarResiduos(revisado);
+    }));
 
-  // Problema automático que sobrevive à revisão ganha uma passada focada:
+  // O revisor também aponta estilo (repetição, redundância, tom) que continua no
+  // texto revisado. Sem entrar na correção focada, esse problema chega ao Gate 2
+  // como "ajustes" mesmo depois de o texto ter sido reescrito.
+  const estiloApontado = apontados
+    .filter((p) => p.tipo !== 'consistencia_fato' && trechoPresente(p.trecho, textoVisivel))
+    .map((p) => ({ ...p, sugestao: `PENDENTE — ${p.sugestao}` }));
+
+  let residuais = juntarProblemas(avaliarResiduos(revisado), estiloApontado);
+
+  // Problema automático que sobrevive à revisão ganha passadas focadas:
   // repetição e meta-discurso não devem chegar ao Gate 2 como "PENDENTE".
-  if (residuais.length > 0) {
+  // Duas tentativas no máximo: a segunda existe porque a primeira correção
+  // costuma trocar uma repetição por outra.
+  for (let tentativa = 0; tentativa < 2 && residuais.length > 0; tentativa++) {
     const correcao = await corrigirResiduos({
       revisado,
       residuais,
       formato: draft.formato,
       dossie,
     });
-    if (correcao) {
-      const naoTruncou = contarPalavras(correcao.corpo) >= contarPalavras(original) * 0.7;
-      const residuaisCorrigidos = avaliarResiduos(correcao.corpo);
+    if (!correcao) break;
+    const palavrasCorrecao = contarPalavras(correcao.corpo);
+    const naoTruncou = palavrasCorrecao >= contarPalavras(original) * 0.7;
+    // Cortar repetição encurta o texto: vale se preserva a maior parte do
+    // material e não cai abaixo do piso do formato.
+    const dentroDaFaixa =
+      palavrasCorrecao >= contarPalavras(original) * 0.6 &&
+      (!faixaRevisao || palavrasCorrecao >= faixaRevisao.min * 0.85);
+    const residuaisCorrigidos = avaliarResiduos(correcao.corpo);
+    console.log(
+      `[revisor] correção de resíduos: ${residuais.length} → ` +
+        `${residuaisCorrigidos.length} em ${palavrasCorrecao} palavras` +
+        `${naoTruncou || dentroDaFaixa ? '' : ' (texto truncado)'}`,
+    );
+    if ((naoTruncou || dentroDaFaixa) && residuaisCorrigidos.length < residuais.length) {
+      tokens += correcao.tokens;
+      costUsd += correcao.costUsd;
+      model = correcao.model;
+      revisado = correcao.corpo;
+      residuais = residuaisCorrigidos;
       console.log(
-        `[revisor] correção de resíduos: ${residuais.length} → ` +
-          `${residuaisCorrigidos.length}${naoTruncou ? '' : ' (texto truncado)'}`,
+        `[revisor] correção aplicada: ${residuais.length} problema(s) automático(s) restante(s)`,
       );
-      if (naoTruncou && residuaisCorrigidos.length < residuais.length) {
-        tokens += correcao.tokens;
-        costUsd += correcao.costUsd;
-        model = correcao.model;
-        revisado = correcao.corpo;
-        residuais = residuaisCorrigidos;
-        console.log(
-          `[revisor] correção aplicada: ${residuais.length} problema(s) automático(s) restante(s)`,
-        );
-      } else {
-        console.log('[revisor] correção de resíduos descartada: não melhorou o texto');
-      }
+    } else {
+      console.log('[revisor] correção de resíduos descartada: não melhorou o texto');
+      break;
     }
   }
   // Formatação apontada na versão do Jornalista que não existe mais no pacote
   // final (título encurtado, `<br>` normalizado) não deve chegar ao Gate 2 como
   // pendência: o que continua valendo é o que a detecção automática reconhece no
   // texto final.
+  // Só chega ao Gate 2 o que continua no texto final. Estilo apontado pelo
+  // modelo e já removido na reescrita (ou na correção focada) não é pendência;
+  // trecho curto demais para localizar continua valendo, porque não há como
+  // provar que saiu.
   const textosFinais = [finalDraft.titulo, finalDraft.subtitulo, revisado];
   const apontadosValidos = data.problemas.filter(
-    (p) => p.tipo !== 'formatacao' || textosFinais.some((t) => trechoPresente(p.trecho, t)),
+    (p) =>
+      p.tipo === 'consistencia_fato' ||
+      normalizarParaBusca(p.trecho).length < 12 ||
+      textosFinais.some((t) => trechoPresente(p.trecho, t)),
   );
   const problemas = juntarProblemas(apontadosValidos, [...problemasExtras, ...residuais]);
 
@@ -509,6 +552,10 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
 
   const temFormatacaoPendente = residuais.some((p) => p.tipo === 'formatacao');
   let veredito = data.veredito;
+  if (veredito === 'ajustes' && problemas.length === 0) {
+    veredito = 'aprovado';
+    console.log('[revisor] veredito ajustado: pendências resolvidas na correção focada');
+  }
   if (veredito === 'aprovado' && temFormatacaoPendente) {
     veredito = 'ajustes';
     console.log('[revisor] veredito ajustado: formatação pendente após a revisão');

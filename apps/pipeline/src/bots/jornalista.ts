@@ -78,7 +78,7 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
         : '')
     : '';
   const secoesSugeridas = faixa
-    ? Math.max(3, Math.min(7, Math.round(faixa.max / 200)))
+    ? Math.max(3, Math.min(5, Math.round(faixa.max / 250)))
     : 0;
 
   const modeloEscrita = process.env.LLM_MODEL_JORNALISTA;
@@ -98,6 +98,9 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'Nunca invente fatos, números, declarações ou cenas.',
           'Nunca crie citações, comunicados ou falas entre aspas que não estejam nas citações disponíveis.',
           'Nunca escreva sobre o dossiê, as fontes ou as lacunas da apuração: o leitor quer o fato narrado.',
+          'Não escreva "atribuído ao clube", "dado atribuído", "a informação confirmada" nem',
+          '"não é necessário atribuir": são marcas da apuração, não do jogo. Se o dado foi',
+          'divulgado pelo clube, diga "segundo o clube" ou apenas afirme o fato.',
           'Se alguma informação faltar, omita-a; não comente a ausência nem escreva "o material não informa".',
           'Proibido escrever "os dados disponíveis", "o material fornecido" ou "as fontes disponíveis":',
           'fale do clube, da competição e do jogo. Se algo não foi divulgado, diga isso em uma frase',
@@ -113,9 +116,12 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'Use todos os fatos confirmados e de contexto disponíveis.',
           metaPalavras,
           metaPalavras
-            ? `Organize em cerca de ${secoesSugeridas} seções; cada uma com 2 a 4 parágrafos.`
+            ? `Organize em cerca de ${secoesSugeridas} seções; cada uma com 2 a 3 parágrafos.`
             : '',
           'Cada seção acrescenta um eixo novo: não repita a mesma tese com outras palavras.',
+          'Quando o assunto for uma conta (pontos, saldo, combinação de resultados), faça o',
+          'cálculo uma única vez, na seção própria; as demais seções tratam dos fatos',
+          '(campanha, confronto direto, calendário), sem refazer a mesma conta.',
           'Data, horário, estádio e transmissão entram uma vez no serviço e na ficha técnica:',
           'não reabra esses dados em cada seção.',
           'Cite a lista de escalação em uma única seção; nas demais, fale do setor ou da mudança,',
@@ -124,12 +130,23 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'sem reafirmar os mesmos números.',
           'Não avalie fase, momento ou favoritismo ("má fase", "em alta", "favorito"):',
           'descreva o que os fatos mostram (resultado, posição, desfalque).',
+          'Não escreva ressalvas genéricas ("isso não garante", "não define o resultado",',
+          '"a disputa segue aberta", "sem transformar em previsão"): apresente o dado e siga.',
+          'Uma ressalva só vale quando a própria condição é notícia (ex.: jogo suspenso).',
           'Todo parágrafo traz um dado novo; não gaste parágrafo repetindo o anterior.',
           'Nunca transforme o título de uma reportagem-fonte em frase da matéria:',
           'o leitor quer o fato, não a manchete de onde ele veio.',
           'Não repita o mesmo número, a mesma expressão nem a mesma ideia em seções diferentes.',
+          'Um dado que aparece em três ou mais seções reprova a matéria: cada seção precisa',
+          'de um dado próprio (minutos, histórico, calendário, critério do ranking) e não pode',
+          'refazer a mesma conta nem reafirmar a mesma vantagem com outras palavras.',
+          'A diferença de pontos é calculada a partir dos pontos do Flamengo e do vice-líder',
+          'no dossiê (76 − 73 = 3). Não copie "um ponto de vantagem" de notícia: sem os dois',
+          'números no dossiê, não cite a diferença.',
           'Inclua fichaTecnica apenas em formatos de jogo (onde_assistir, pre_jogo, pos_jogo); nos demais, omita a chave.',
-          'Não invente partidas, adversários, datas ou transmissões.',
+          'Não invente partidas, adversários, datas ou transmissões. Só chame alguém de',
+          '"próximo adversário" quando o dossiê trouxer esse jogo com data; havendo mais de',
+          'um, fique com o de data mais próxima.',
           'Formatação Fla10: subtítulos internos em <h3>, um <br> após cada </h3>,',
           'e <br><br> ao fim de cada parágrafo do corpo.',
           'Preencha o campo resumoParaIa com 2 a 3 frases; não inclua o resumo no corpo.',

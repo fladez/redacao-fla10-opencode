@@ -214,6 +214,38 @@ export function verificarRepeticoes(corpo: string): Problema[] {
     }
   }
 
+  // O mesmo dado numérico em três seções diferentes: a matéria repete a
+  // contagem em vez de avançar (pontos em toda seção, gols em toda seção).
+  const secoes = corpo
+    .split(/<h3[^>]*>[\s\S]*?<\/h3>/i)
+    .slice(1)
+    .map((secao) => normalizar(textoPlano(secao)))
+    .filter(Boolean);
+  if (secoes.length >= 3) {
+    const dados = new Map<string, number>();
+    for (const secao of secoes) {
+      const naSecao = new Set(
+        [
+          ...secao.matchAll(
+            /\b(?:\d{1,3}(?:\.\d{3})?|um|dois|três|tres|quatro|cinco|seis)\s+(?:gols?|pontos?|minutos?|jogos?|partidas?|vitórias?|vitorias?|empates?)\b/g,
+          ),
+        ].map((m) => m[0]),
+      );
+      for (const dado of naSecao) dados.set(dado, (dados.get(dado) ?? 0) + 1);
+    }
+    const dadosRepetidos = [...dados.entries()]
+      .filter(([, n]) => n >= 3)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3);
+    for (const [dado, n] of dadosRepetidos) {
+      problemas.push({
+        tipo: 'redundancia',
+        trecho: dado,
+        sugestao: `"${dado}" aparece em ${n} seções: manter o dado na seção que o analisa e cortar as outras menções.`,
+      });
+    }
+  }
+
   // Fechamento que repete a abertura.
   const blocos = paragrafos(corpo);
   if (blocos.length >= 4) {
@@ -440,6 +472,18 @@ const EXPRESSOES_META_FORTES = [
   'as fontes disponiveis',
   'os dados disponiveis',
   'nao foi possivel apurar',
+  // Hesitação de apuração que vaza para o texto: o leitor quer o fato, não o
+  // grau de confiança com que ele foi classificado.
+  'atribuido ao clube',
+  'atribuida ao clube',
+  'dado atribuido',
+  'informacao confirmada',
+  'condicao confirmada',
+  'dado confirmado',
+  'o que se confirma',
+  'nao e necessario atribuir',
+  'nao pode ser tratado como',
+  'nao pode ser tratada como',
 ];
 
 const EXPRESSOES_META_FRACAS = ['nao informa', 'nao especifica'];
@@ -503,6 +547,37 @@ function verificarResumoNoCorpo(corpo: string): Problema[] {
 }
 
 /** Todas as checagens automáticas de uma matéria. */
+/** Ressalvas genéricas: comentam o que o dado não prova em vez de informar. */
+const RESSALVAS_GENERICAS: Array<[RegExp, string]> = [
+  [/\b(?:sem|nao) garant(?:e|em|ir)\b/, 'não garante'],
+  [/\bnao (?:define|definem)\b/, 'não define'],
+  [/\bnao (?:determina|determinam)\b/, 'não determina'],
+  [/\b(?:sem que .{0,40}determine)\b/, 'sem que determine'],
+  [/\bnao (?:substitui|substituem)\b/, 'não substitui'],
+  [/\b(?:segue|permanece|continua) (?:aberta|em aberto)\b/, 'disputa segue aberta'],
+  [/\bseguir[áa] dependendo\b/, 'seguirá dependendo'],
+  [/\bdepender[áa] do que acontecer\b/, 'dependerá do que acontecer'],
+  [/\bs[óo] o tempo dir[áa]\b/, 'só o tempo dirá'],
+];
+
+/** Duas ou mais ressalvas genéricas: o texto comenta a incerteza em vez do fato. */
+export function verificarRessalvas(corpo: string): Problema[] {
+  const base = normalizar(textoPlano(corpo));
+  const encontradas = RESSALVAS_GENERICAS.filter(([padrao]) => padrao.test(base)).map(
+    ([, rotulo]) => rotulo,
+  );
+  if (encontradas.length < 2) return [];
+  return [
+    {
+      tipo: 'tom',
+      trecho: encontradas.join('; '),
+      sugestao:
+        'Ressalvas genéricas sobre o que o dado não prova: cortar e apresentar o fato ' +
+        'direto; uma ressalva só vale quando a própria condição é notícia.',
+    },
+  ];
+}
+
 export function checarTexto(
   corpo: string,
   formato: Draft['formato'],
@@ -514,6 +589,7 @@ export function checarTexto(
     ...verificarDiscursoMeta(corpo),
     ...verificarFormatacao(corpo),
     ...verificarRepeticoes(corpo),
+    ...verificarRessalvas(corpo),
     ...verificarTamanho(corpo, formato, dossie),
     ...verificarMetadados(draft),
   ].slice(0, 12);
