@@ -96,7 +96,13 @@ export async function marcarInterrompidas(): Promise<number> {
      rejeitadas AS (
        UPDATE pautas
           SET estado = 'rejeitada',
-              motivo = COALESCE(motivo, 'Execução encerrada sem publicação.'),
+              -- Só substitui a justificativa quando ela era a aprovação do
+              -- Conferidor: um motivo de recusa anterior deve ser preservado.
+              motivo = CASE
+                         WHEN estado = 'aprovada'
+                         THEN 'Execução interrompida sem publicação.'
+                         ELSE motivo
+                       END,
               atualizado_em = now()
         WHERE id IN (SELECT pauta_id FROM alvo WHERE pauta_id IS NOT NULL)
           AND estado <> 'publicada'
@@ -109,20 +115,42 @@ export async function marcarInterrompidas(): Promise<number> {
 
 /**
  * Repara pautas que ficaram "aprovadas" em execuções já encerradas sem
- * publicação (execução interrompida ou rejeitada): elas não podem bloquear,
- * como duplicata, uma nova tentativa da mesma história.
+ * publicação (interrompida, rejeitada ou sem dados): elas não podem bloquear,
+ * como duplicata, uma nova tentativa da mesma história. Pauta sem nenhuma
+ * execução também é liberada, mas só depois de algumas horas, para não
+ * atropelar o intervalo entre o registro da pauta e o início do run.
  */
 export async function liberarPautasEncerradas(): Promise<number> {
   const { rowCount } = await getPool().query(
     `UPDATE pautas p
         SET estado = 'rejeitada',
-            motivo = COALESCE(p.motivo, 'Execução encerrada sem publicação.'),
+            -- A pauta está "aprovada": o motivo guardado é a justificativa do
+            -- Conferidor. Trocar pelo motivo real do encerramento.
+            motivo = CASE
+                       WHEN EXISTS (
+                         SELECT 1 FROM execucoes e
+                          WHERE e.pauta_id = p.id
+                            AND e.estado = 'sem_dados'
+                       ) THEN 'Execução terminou sem dados suficientes.'
+                       ELSE 'Execução encerrada sem publicação.'
+                     END,
             atualizado_em = now()
       WHERE p.estado = 'aprovada'
-        AND EXISTS (
+        AND NOT EXISTS (
           SELECT 1 FROM execucoes e
            WHERE e.pauta_id = p.id
-             AND e.estado IN ('interrompida', 'rejeitada')
+             AND e.estado = 'publicada'
+        )
+        AND (
+          EXISTS (
+            SELECT 1 FROM execucoes e
+             WHERE e.pauta_id = p.id
+               AND e.estado IN ('interrompida', 'rejeitada', 'sem_dados')
+          )
+          OR (
+            NOT EXISTS (SELECT 1 FROM execucoes e WHERE e.pauta_id = p.id)
+            AND p.criado_em < now() - interval '6 hours'
+          )
         )`,
   );
   return rowCount ?? 0;
