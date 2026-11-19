@@ -70,10 +70,32 @@ OPENROUTER_REFERER=https://fla10.news
 OPENROUTER_TITLE=Redação Fla10
 ```
 
-> **Atenção:** a DeepSeek não oferece embeddings. Para busca semântica, configure
-> `EMBEDDINGS_BASE_URL` e `EMBEDDINGS_API_KEY` apontando para OpenAI ou outro
-> provedor. Sem isso, a base e a memória funcionam com busca textual
-> (`tsvector` em português + `pg_trgm`) e o pipeline roda normalmente.
+> **Atenção:** a DeepSeek e o OpenRouter não oferecem embeddings. Para busca
+> semântica, configure `EMBEDDINGS_BASE_URL` e `EMBEDDINGS_API_KEY` apontando
+> para OpenAI ou outro provedor compatível. Sem isso, a base e a memória
+> funcionam com busca textual (`tsvector` em português + `pg_trgm`) e o
+> pipeline roda normalmente.
+>
+> Com Ollama, tudo fica local e sem custo:
+>
+> ```env
+> EMBEDDINGS_BASE_URL=http://127.0.0.1:11434/v1
+> EMBEDDINGS_API_KEY=ollama
+> EMBEDDINGS_MODEL=bge-m3
+> EMBEDDINGS_DIMENSION=1024
+> ```
+>
+> ```bash
+> ollama pull bge-m3
+> pnpm seed               # regrava a base com os vetores
+> ```
+>
+> Não é preciso instalar extensão no PostgreSQL: com pgvector a busca é feita
+> em SQL; sem ele, os vetores ficam em `knowledge_vetores` e a comparação de
+> cosseno roda em memória (a base tem poucas centenas de trechos). A dimensão
+> fica registrada em `memoria_config`: trocar de modelo com outra dimensão
+> exige rodar o seed de novo. Se o Ollama estiver fora do ar, a busca cai
+> sozinha para o modo textual.
 
 ## Como rodar
 
@@ -255,7 +277,8 @@ menos `0,35`, um `duplicado=true` do modelo é ignorado — isso evita bloquear
 pautas inéditas por alucinação a partir de notas internas. Sem provedor de
 embeddings a busca é textual (`tsvector` em português + `pg_trgm`); com
 `EMBEDDINGS_BASE_URL`/`EMBEDDINGS_API_KEY` configurados, o `pnpm seed` também
-grava vetores.
+grava vetores — em `vector(N)` quando a extensão pgvector existe, senão em
+`knowledge_vetores` (bytea), comparados por cosseno em memória.
 
 Para importar o histórico de `bot-runs.jsonl`:
 

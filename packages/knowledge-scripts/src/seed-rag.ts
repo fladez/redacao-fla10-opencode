@@ -1,5 +1,7 @@
-// Semeia a base de conhecimento no PostgreSQL (pgvector opcional; sem ele usa
-// busca textual em português com trigram).
+// Semeia a base de conhecimento no PostgreSQL (pgvector quando disponível;
+// sem a extensão, os vetores vão para `knowledge_vetores` e a comparação é
+// feita em memória pelo pipeline). Sem provedor de embeddings, busca textual
+// em português com trigram.
 // Uso:
 //   pnpm --filter @newsroom/knowledge-scripts seed [-- --reset]
 //   pnpm --filter @newsroom/knowledge-scripts seed -- --dry-run
@@ -7,7 +9,12 @@ import './env';
 import { readdir, readFile } from 'fs/promises';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
-import { embed, EMBEDDINGS_AVAILABLE, EMBEDDINGS_DIMENSION } from '@newsroom/llm';
+import {
+  embed,
+  EMBEDDINGS_AVAILABLE,
+  EMBEDDINGS_DIMENSION,
+  EMBEDDINGS_MODEL,
+} from '@newsroom/llm';
 import { Pool } from 'pg';
 
 const knowledgeDir = fileURLToPath(new URL('../../knowledge/', import.meta.url));
@@ -69,15 +76,18 @@ async function main() {
     return;
   }
 
-  // pgvector é opcional: sem provedor de embeddings a busca é textual.
+  // pgvector é opcional. Sem a extensão, os vetores ficam em
+  // `knowledge_vetores` e a comparação é feita em memória pelo pipeline.
   let temVector = false;
   try {
     await pool!.query('CREATE EXTENSION IF NOT EXISTS vector');
     temVector = true;
   } catch {
-    console.warn('[seed] pgvector indisponível — busca textual (tsvector + trigram).');
+    // PostgreSQL portátil não traz a extensão: segue com a tabela de vetores.
   }
   await pool!.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+
+  const vetoresEmMemoria = !temVector && EMBEDDINGS_AVAILABLE;
 
   const colunaEmbedding = temVector ? `,\n      embedding vector(${EMBEDDINGS_DIMENSION})` : '';
 
@@ -142,8 +152,25 @@ async function main() {
     );
   }
 
+  // Vetores sem pgvector: tabela própria + metadados para o pipeline saber
+  // com qual modelo/dimensão a base foi gerada (e quando).
+  if (vetoresEmMemoria) {
+    await pool!.query(`
+      CREATE TABLE IF NOT EXISTS knowledge_vetores (
+        chunk_id BIGINT PRIMARY KEY REFERENCES knowledge(id) ON DELETE CASCADE,
+        vetor BYTEA NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS memoria_config (
+        chave TEXT PRIMARY KEY,
+        valor TEXT NOT NULL
+      );
+    `);
+  }
+
   // A base é derivada dos arquivos: recriar evita duplicar chunks a cada seed.
-  await pool!.query('TRUNCATE knowledge RESTART IDENTITY');
+  // CASCADE leva junto a tabela de vetores, que referencia knowledge.
+  await pool!.query('TRUNCATE knowledge RESTART IDENTITY CASCADE');
   console.log('Tabela knowledge substituída.');
 
   let total = 0;
@@ -158,6 +185,16 @@ async function main() {
           'INSERT INTO knowledge (source, file, content, embedding) VALUES ($1, $2, $3, $4)',
           [rel, rel, chunk, vector],
         );
+      } else if (vetoresEmMemoria) {
+        const { rows } = await pool!.query<{ id: string }>(
+          'INSERT INTO knowledge (source, file, content) VALUES ($1, $2, $3) RETURNING id',
+          [rel, rel, chunk],
+        );
+        const vetor = Float32Array.from(await embed(chunk));
+        await pool!.query(
+          'INSERT INTO knowledge_vetores (chunk_id, vetor) VALUES ($1, $2)',
+          [rows[0].id, Buffer.from(vetor.buffer, vetor.byteOffset, vetor.byteLength)],
+        );
       } else {
         await pool!.query(
           'INSERT INTO knowledge (source, file, content) VALUES ($1, $2, $3)',
@@ -168,6 +205,28 @@ async function main() {
     }
 
     console.log(`${rel} → ${chunks.length} chunks`);
+  }
+
+  if (vetoresEmMemoria) {
+    for (const [chave, valor] of [
+      ['vetores:modelo', EMBEDDINGS_MODEL],
+      ['vetores:dimensao', String(EMBEDDINGS_DIMENSION)],
+      ['vetores:gerado_em', new Date().toISOString()],
+    ]) {
+      await pool!.query(
+        `INSERT INTO memoria_config (chave, valor) VALUES ($1, $2)
+         ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor`,
+        [chave, valor],
+      );
+    }
+  }
+
+  if (temVector && EMBEDDINGS_AVAILABLE) {
+    console.log(`Vetores: pgvector (vector(${EMBEDDINGS_DIMENSION})).`);
+  } else if (vetoresEmMemoria) {
+    console.log(`Vetores: knowledge_vetores em memória (${EMBEDDINGS_MODEL}, ${EMBEDDINGS_DIMENSION}).`);
+  } else {
+    console.log('Sem provedor de embeddings: busca textual (tsvector + trigram).');
   }
 
   console.log(`\nTotal: ${total} chunks inseridos.`);
