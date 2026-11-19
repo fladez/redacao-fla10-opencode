@@ -12,6 +12,19 @@ const LIMIAR_DUPLICADO = 0.72;
 /** Zona cinzenta: o modelo decide com o score em mãos. */
 const LIMIAR_SUSPEITA = 0.35;
 
+/** Formatos publicados antes da bola rolar: não competem com o pós-jogo. */
+const FORMATOS_ANTES_DO_JOGO = new Set(['pre_jogo', 'onde_assistir']);
+
+/**
+ * Pré-jogo/onde assistir e pós-jogo do mesmo confronto são matérias distintas:
+ * o primeiro é serviço e contexto; o segundo, resultado e consequência. Título
+ * parecido não pode transformar um no duplicado do outro.
+ */
+export function momentosDiferentesDoJogo(a: string, b: string): boolean {
+  const antes = FORMATOS_ANTES_DO_JOGO;
+  return (antes.has(a) && b === 'pos_jogo') || (a === 'pos_jogo' && antes.has(b));
+}
+
 /**
  * Conferidor — triagem das pautas trazidas pelo Pesquisador 1.
  * Separa as relevantes, aplicando o rubric editorial e a prevenção de redundância.
@@ -26,7 +39,18 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
     pautasSimilares(pauta.tituloProvisorio, 5),
   ]);
 
-  const duplicata = similares.find((s) => s.similaridade >= LIMIAR_DUPLICADO);
+  // Serviço/prévia de outro momento do mesmo jogo não entra na comparação.
+  const comparaveis = similares.filter(
+    (s) => !momentosDiferentesDoJogo(pauta.formato, s.formato),
+  );
+  const ignoradosPorMomento = similares.length - comparaveis.length;
+  if (ignoradosPorMomento > 0) {
+    console.log(
+      `[conferidor] ${ignoradosPorMomento} similar(es) de outro momento do jogo ignorado(s)`,
+    );
+  }
+
+  const duplicata = comparaveis.find((s) => s.similaridade >= LIMIAR_DUPLICADO);
   if (duplicata) {
     const motivo =
       `Duplicada de "${duplicata.titulo}" (${duplicata.origem}, ` +
@@ -45,7 +69,7 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
       storyId: pauta.id,
       prompt: pauta.tituloProvisorio,
       entrada: pauta,
-      saida: { rejeitado: true, duplicado: true, similares },
+      saida: { rejeitado: true, duplicado: true, similares: comparaveis },
       tokensUsados: 0,
       custoUsd: 0,
       duracaoMs: Date.now() - inicio,
@@ -54,7 +78,7 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
     return null;
   }
 
-  const blocoSimilares = formatarSimilares(similares);
+  const blocoSimilares = formatarSimilares(comparaveis);
 
   const { data, tokens, costUsd, model } = await chatJSON({
     schema: TriagemSchema,
@@ -78,6 +102,8 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
           'gols e acontecimentos da partida são matéria nova.',
           'Só marque duplicado=true se houver um registro na memória com similaridade medida',
           `igual ou maior que ${LIMIAR_SUSPEITA.toFixed(2)}. Sem esse registro, duplicado=false.`,
+          'Ao marcar duplicado=true, informe em duplicadoCom o id do registro que sustenta a',
+          'decisão. Sem id válido da lista, a duplicidade é ignorada.',
           'Notas internas e reservas não são publicações: não invente uma matéria publicada.',
           'Critério: diferenciar matérias pelo objeto, pela pergunta e pela evidência.',
           'Exemplo de saída (JSON):\n' + EXEMPLO_TRIAGEM,
@@ -109,22 +135,26 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
   });
 
   const riscoAceitavel = data.riscoLegal <= 5;
-  // A memória é a fonte autoritativa da duplicidade: o modelo já inventou
-  // uma publicação inexistente ao ver notas internas. Sem similaridade
-  // medida, "duplicado" não bloqueia.
-  const temSuspeitaMedida = similares.some((s) => s.similaridade >= LIMIAR_SUSPEITA);
-  const duplicado = data.duplicado && temSuspeitaMedida;
-  if (data.duplicado && !temSuspeitaMedida) {
+  // A memória é a fonte autoritativa da duplicidade. O modelo precisa
+  // apontar o registro (id) que sustenta a decisão: citar uma matéria que não
+  // está entre os similares medidos não pode bloquear uma pauta.
+  const registroDuplicado = data.duplicado
+    ? comparaveis.find(
+        (s) => s.id === data.duplicadoCom && s.similaridade >= LIMIAR_SUSPEITA,
+      )
+    : undefined;
+  const duplicado = Boolean(registroDuplicado);
+  if (data.duplicado && !registroDuplicado) {
     console.warn(
-      '[conferidor] modelo marcou duplicado sem similaridade medida na memória; ' +
+      '[conferidor] modelo marcou duplicado sem apontar registro medido; ' +
         'decisão ignorada para não bloquear uma pauta inédita.',
     );
   }
   // A justificativa do modelo dizia "duplicada" mesmo quando o alerta foi
   // ignorado; o Gate 1 precisa mostrar o motivo real da aprovação.
   const justificativa =
-    data.duplicado && !temSuspeitaMedida
-      ? `${data.justificativa} (Alerta de duplicidade ignorado: sem similaridade medida na memória.)`
+    data.duplicado && !registroDuplicado
+      ? `${data.justificativa} (Alerta de duplicidade ignorado: o registro apontado não está entre os similares medidos.)`
       : data.justificativa;
   const aprovada = !duplicado && data.relevancia >= 5 && riscoAceitavel;
 
@@ -202,7 +232,7 @@ function formatarSimilares(similares: Similar[]): string {
       const rotulo = s.origem === 'publicacao' ? 'publicada' : 'pauta';
       const subtitulo = s.subtitulo ? ` — ${s.subtitulo}` : '';
       return (
-        `- ${s.similaridade.toFixed(2)} | ${rotulo} ${data} | ${s.titulo}${subtitulo} ` +
+        `- ${s.similaridade.toFixed(2)} | id ${s.id} | ${rotulo} ${data} | ${s.titulo}${subtitulo} ` +
         `(${s.formato})`
       );
     })

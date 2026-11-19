@@ -30,6 +30,8 @@ export const TriagemSchema = z.object({
   aprofundamento: z.number().min(0).max(10),
   riscoLegal: z.number().min(0).max(10),
   duplicado: z.boolean(),
+  // Id do registro da memória que sustenta a duplicidade (quando marcada).
+  duplicadoCom: z.string().optional(),
   prioridade: PrioridadePauta,
   justificativa: z.string(),
 });

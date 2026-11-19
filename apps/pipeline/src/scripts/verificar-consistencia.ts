@@ -24,6 +24,7 @@ import {
   trechoTemData,
 } from '../bots/apurador';
 import type { Fato, Fonte } from '@newsroom/types';
+import { momentosDiferentesDoJogo } from '../bots/conferidor';
 
 let falhas = 0;
 
@@ -395,6 +396,24 @@ console.log('12) Fonte de previsão e janela do pós-jogo');
     'fonte de 18/11 é posterior ao início do jogo',
   );
 }
+
+console.log('13) Duplicidade entre momentos do jogo');
+ok(
+  momentosDiferentesDoJogo('pos_jogo', 'pre_jogo'),
+  'pós-jogo não é duplicata de pré-jogo do mesmo confronto',
+);
+ok(
+  momentosDiferentesDoJogo('onde_assistir', 'pos_jogo'),
+  'pós-jogo não é duplicata de onde assistir do mesmo confronto',
+);
+ok(
+  !momentosDiferentesDoJogo('pos_jogo', 'pos_jogo'),
+  'duas matérias de pós-jogo continuam comparáveis',
+);
+ok(
+  !momentosDiferentesDoJogo('reportagem', 'pre_jogo'),
+  'reportagem e pré-jogo continuam comparáveis',
+);
 
 if (falhas > 0) {
   console.error(`\n${falhas} verificação(ões) falharam.`);
