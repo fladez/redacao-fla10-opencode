@@ -143,7 +143,16 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'A diferença de pontos é calculada a partir dos pontos do Flamengo e do vice-líder',
           'no dossiê (76 − 73 = 3). Não copie "um ponto de vantagem" de notícia: sem os dois',
           'números no dossiê, não cite a diferença.',
-          'Inclua fichaTecnica apenas em formatos de jogo (onde_assistir, pre_jogo, pos_jogo); nos demais, omita a chave.',
+          ...(pauta.formato === 'pos_jogo'
+            ? [
+                'Em pos_jogo, o corpo narra o jogo: placar, gols com autor e minuto, cartões',
+                'e substituições relevantes. Não escreva só o impacto na tabela; pontos,',
+                'saldo e probabilidade de título são contexto, não substituem a narração.',
+              ]
+            : []),
+          'Em formatos de jogo (onde_assistir, pre_jogo, pos_jogo), a fichaTecnica é',
+          'obrigatória: preencha partida, data, estádio e competição com o que o dossiê',
+          'sustenta. Nos demais formatos, omita a chave.',
           'Não invente partidas, adversários, datas ou transmissões. Só chame alguém de',
           '"próximo adversário" quando o dossiê trouxer esse jogo com data; havendo mais de',
           'um, fique com o de data mais próxima.',
@@ -188,6 +197,13 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'Informações atribuídas (identificar como tais):',
           fatosAtribuidos.map((f) => `- ${f.descricao}`).join('\n'),
           '',
+          ...(dossie.dados.length
+            ? [
+                'Dados apurados (use também para preencher a ficha técnica):',
+                dossie.dados.map((d) => `- ${d.descricao}: ${d.valor} (${d.fonte})`).join('\n'),
+                '',
+              ]
+            : []),
           'Citações disponíveis:',
           dossie.citacoes.join('\n'),
         ].join('\n'),

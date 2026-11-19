@@ -8,6 +8,7 @@ import {
 } from '../lib/consistencia';
 import {
   discursoMetaNoTexto,
+  verificarFichaTecnica,
   verificarRepeticoes,
   verificarRessalvas,
   type Problema,
@@ -414,6 +415,40 @@ ok(
   !momentosDiferentesDoJogo('reportagem', 'pre_jogo'),
   'reportagem e pré-jogo continuam comparáveis',
 );
+
+console.log('14) Pós-jogo exige ficha técnica e cronologia');
+{
+  const plano = '<p>O Flamengo venceu o Athletico-PR por 2 a 1.</p>';
+  const semFicha = verificarFichaTecnica(plano, 'pos_jogo', {});
+  ok(semFicha.length === 2, 'pos_jogo sem ficha e sem gols é apontado');
+  ok(
+    semFicha.some((p) => /Ficha técnica ausente/.test(p.trecho)),
+    'problema de ficha é identificado',
+  );
+  ok(
+    semFicha.some((p) => /Cronologia do jogo ausente/.test(p.trecho)),
+    'texto só com placar não sustenta a cronologia',
+  );
+
+  const narrado =
+    '<p>O Flamengo venceu o Athletico-PR por 2 a 1.</p>' +
+    '<p>Vargas abriu o placar aos 10, Carrascal empatou aos 16 e Jorginho virou de pênalti.</p>';
+  const comFicha = verificarFichaTecnica(narrado, 'pos_jogo', {
+    fichaTecnica: { partida: 'Flamengo x Athletico-PR', estadio: 'Maracanã' },
+  });
+  ok(comFicha.length === 0, 'pós-jogo com ficha e gols não gera alerta');
+
+  ok(
+    verificarFichaTecnica(plano, 'reportagem', {}).length === 0,
+    'reportagem não exige ficha técnica',
+  );
+  ok(
+    verificarFichaTecnica('<p>Flamengo 0 a 0 Athletico-PR.</p>', 'pos_jogo', {
+      fichaTecnica: { partida: 'Flamengo x Athletico-PR' },
+    }).length === 0,
+    'placar sem gols não cobra cronologia',
+  );
+}
 
 if (falhas > 0) {
   console.error(`\n${falhas} verificação(ões) falharam.`);

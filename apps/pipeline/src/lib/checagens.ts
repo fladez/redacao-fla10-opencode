@@ -546,6 +546,59 @@ function verificarResumoNoCorpo(corpo: string): Problema[] {
   ];
 }
 
+/** Formatos de jogo que exigem ficha técnica no pacote final. */
+const FORMATOS_COM_FICHA = new Set(['onde_assistir', 'pre_jogo', 'pos_jogo']);
+
+export function verificarFichaTecnica(
+  corpo: string,
+  formato: Draft['formato'],
+  draft: Pick<Draft, 'fichaTecnica'>,
+): Problema[] {
+  if (!FORMATOS_COM_FICHA.has(formato)) return [];
+
+  const problemas: Problema[] = [];
+  const ficha = draft.fichaTecnica;
+  const preenchida =
+    !!ficha &&
+    Object.values(ficha).some(
+      (valor) => typeof valor === 'string' && valor.trim().length > 0,
+    );
+
+  if (!preenchida) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: 'Ficha técnica ausente',
+      sugestao:
+        `Preencher a fichaTecnica do jogo (partida, data, estádio e competição): ` +
+        `o formato ${formato} exige a ficha, mesmo mínima.`,
+    });
+  }
+
+  // Pós-jogo sem os gols: o placar aparece, mas nenhum autor ou minuto.
+  if (formato === 'pos_jogo') {
+    const texto = textoPlano(corpo);
+    const placar = texto.match(/\b(\d+)\s*a\s*(\d+)\b/);
+    const comGols = placar && Number(placar[1]) + Number(placar[2]) > 0;
+    const autores =
+      /\b(?:gol|gols)\s+de\b|\bmarcou\b|\bmarcaram\b|\bautor(?:es)? do gol\b/i.test(texto) ||
+      /\b(?:abriu o placar|empatou|virou|fez o (?:gol|segundo)|completou|cobrou|convertou)\b/i.test(
+        texto,
+      );
+    const minutos = /\b\d{1,3}\s*(?:'|’|min(?:utos)?)\b/i.test(texto);
+    if (comGols && !autores && !minutos) {
+      problemas.push({
+        tipo: 'formatacao',
+        trecho: 'Cronologia do jogo ausente',
+        sugestao:
+          'Narrar os gols com autor e minuto: o pós-jogo não pode ficar só no ' +
+          'impacto na tabela.',
+      });
+    }
+  }
+
+  return problemas;
+}
+
 /** Todas as checagens automáticas de uma matéria. */
 /** Ressalvas genéricas: comentam o que o dado não prova em vez de informar. */
 const RESSALVAS_GENERICAS: Array<[RegExp, string]> = [
@@ -588,6 +641,7 @@ export function checarTexto(
     ...verificarResumoNoCorpo(corpo),
     ...verificarDiscursoMeta(corpo),
     ...verificarFormatacao(corpo),
+    ...verificarFichaTecnica(corpo, formato, draft),
     ...verificarRepeticoes(corpo),
     ...verificarRessalvas(corpo),
     ...verificarTamanho(corpo, formato, dossie),

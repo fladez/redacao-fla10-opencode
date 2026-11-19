@@ -459,6 +459,12 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
       sugestao: `PENDENTE — ${p.sugestao}`,
     }));
 
+  // Ficha ausente e cronologia não se resolvem reescrevendo o corpo com as
+  // mesmas fontes. Elas entram no relatório, mas não gastam passadas de
+  // correção que só podem falhar.
+  const SEM_CORRECAO = new Set(['Ficha técnica ausente']);
+  const semCorrecao = (p: Problema) => SEM_CORRECAO.has(p.trecho);
+
   // O revisor também aponta estilo (repetição, redundância, tom) que continua no
   // texto revisado. Sem entrar na correção focada, esse problema chega ao Gate 2
   // como "ajustes" mesmo depois de o texto ter sido reescrito.
@@ -466,7 +472,10 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
     .filter((p) => p.tipo !== 'consistencia_fato' && trechoPresente(p.trecho, textoVisivel))
     .map((p) => ({ ...p, sugestao: `PENDENTE — ${p.sugestao}` }));
 
-  let residuais = juntarProblemas(avaliarResiduos(revisado), estiloApontado);
+  let residuais = juntarProblemas(
+    avaliarResiduos(revisado).filter((p) => !semCorrecao(p)),
+    estiloApontado,
+  );
 
   // Problema automático que sobrevive à revisão ganha passadas focadas:
   // repetição e meta-discurso não devem chegar ao Gate 2 como "PENDENTE".
@@ -522,7 +531,15 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
       normalizarParaBusca(p.trecho).length < 12 ||
       textosFinais.some((t) => trechoPresente(p.trecho, t)),
   );
-  const problemas = juntarProblemas(apontadosValidos, [...problemasExtras, ...residuais]);
+  // Ficha e cronologia são reavaliadas no texto final: a correção focada pode
+  // ter acrescentado os gols, mas não pode preencher a ficha técnica.
+  const estruturaisFinais = avaliarResiduos(revisado).filter(semCorrecao);
+
+  const problemas = juntarProblemas(apontadosValidos, [
+    ...problemasExtras,
+    ...residuais,
+    ...estruturaisFinais,
+  ]);
 
   // Só conta como gravidade o que continua no pacote final. O modelo pode ter
   // apontado um trecho que ele mesmo removeu na reescrita.
@@ -560,25 +577,29 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
     veredito = 'ajustes';
     console.log('[revisor] veredito ajustado: formatação pendente após a revisão');
   }
-
   // Problemas factuais e revisão descartada são graves: o editor humano pode
   // aprovar mesmo assim, mas a tela precisa dizer que o texto está reprovado.
   const consistenciaGrave = classificacao.ativos.some((p) => p.tipo === 'consistencia_fato');
   const revisaoDescartada = problemasExtras.some((p) =>
     p.sugestao.startsWith('A revisão reduziu demais'),
   );
+  const fichaAusente = estruturaisFinais.some((p) => p.trecho === 'Ficha técnica ausente');
   const tamanhoForaDaFaixa = residuais.some(
     (p) =>
       p.sugestao.startsWith('Abaixo do previsto') || p.sugestao.startsWith('Acima do previsto'),
   );
 
-  if (veredito !== 'reprovado' && (consistenciaGrave || revisaoDescartada || tamanhoForaDaFaixa)) {
+  if (
+    veredito !== 'reprovado' &&
+    (consistenciaGrave || revisaoDescartada || fichaAusente || tamanhoForaDaFaixa)
+  ) {
     veredito = 'reprovado';
     console.log(
       '[revisor] veredito forçado para reprovado: ' +
         [
           consistenciaGrave ? 'inconsistência factual' : '',
           revisaoDescartada ? 'revisão truncada' : '',
+          fichaAusente ? 'ficha técnica ausente' : '',
           tamanhoForaDaFaixa ? 'tamanho fora da faixa' : '',
         ]
           .filter(Boolean)

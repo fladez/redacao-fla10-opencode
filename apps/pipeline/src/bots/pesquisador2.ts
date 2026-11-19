@@ -36,6 +36,9 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
 
   const dias = janelaParaPauta(pauta);
   const precisaServico = pauta.formato === 'pre_jogo' || pauta.formato === 'onde_assistir';
+  // Pós-jogo sem a ficha da partida vira análise de tabela: busca própria por
+  // gols, autores e dados do jogo, publicados depois da bola rolar.
+  const precisaFicha = pauta.formato === 'pos_jogo';
 
   // Agenda oficial e transmissão raramente aparecem na busca por notícias:
   // são páginas de serviço, atualizadas fora do ciclo de publicação.
@@ -72,29 +75,36 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     `${pauta.tituloProvisorio} ${pauta.angulo}`,
   );
 
-  const [buscaContexto, buscaTabela, buscaTabelaOficial, buscaAgenda] = await Promise.all([
-    pauta.formato === 'onde_assistir'
-      ? searchWeb(`${queryTitulo} escalações desfalques momento`, 10, dias)
-      : Promise.resolve([]),
-    precisaTabela
-      ? searchWeb(`classificação Brasileirão série A ${ano} pontos`, 6, 6, {
-          topico: 'news',
-        })
-      : Promise.resolve([]),
-    precisaTabela
-      ? searchWeb(`tabela classificação Brasileirão série A ${ano}`, 4, dias, {
-          topico: 'general',
-          incluirDominios: ['cbf.com.br'],
-        })
-      : Promise.resolve([]),
-    // O próximo adversário envelhece rápido nas notícias: a agenda é a única
-    // fonte que diz qual é o jogo mais próximo e em que data.
-    precisaTabela
-      ? searchWeb(`Flamengo próximos jogos calendário ${ano}`, 6, dias, {
-          topico: 'general',
-        })
-      : Promise.resolve([]),
-  ]);
+  const [buscaContexto, buscaTabela, buscaTabelaOficial, buscaAgenda, buscaFicha, buscaLances] =
+    await Promise.all([
+      pauta.formato === 'onde_assistir'
+        ? searchWeb(`${queryTitulo} escalações desfalques momento`, 10, dias)
+        : Promise.resolve([]),
+      precisaTabela
+        ? searchWeb(`classificação Brasileirão série A ${ano} pontos`, 6, 6, {
+            topico: 'news',
+          })
+        : Promise.resolve([]),
+      precisaTabela
+        ? searchWeb(`tabela classificação Brasileirão série A ${ano}`, 4, dias, {
+            topico: 'general',
+            incluirDominios: ['cbf.com.br'],
+          })
+        : Promise.resolve([]),
+      // O próximo adversário envelhece rápido nas notícias: a agenda é a única
+      // fonte que diz qual é o jogo mais próximo e em que data.
+      precisaTabela
+        ? searchWeb(`Flamengo próximos jogos calendário ${ano}`, 6, dias, {
+            topico: 'general',
+          })
+        : Promise.resolve([]),
+      precisaFicha
+        ? searchWeb(`${queryTitulo} gols autores ficha técnica`, 10, dias)
+        : Promise.resolve([]),
+      precisaFicha
+        ? searchWeb(`${queryTitulo} melhores momentos`, 6, dias)
+        : Promise.resolve([]),
+    ]);
 
   // Pauta de número atual (pontos, posição, série) não pode beber em notícia
   // de três semanas: a janela de notícias cai para uma semana e a matéria da
@@ -123,6 +133,10 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     ...buscaAgenda.slice(0, 1),
     ...buscaTabelaOficial.slice(0, 1),
   ];
+  // A ficha vem de cobertura do jogo; "melhores momentos" costuma trazer o
+  // relato com autores e minutos que a análise de tabela omite.
+  const relevantesFicha = filtrarRelevantes(buscaFicha, queryTitulo);
+  const relevantesLances = filtrarRelevantes(buscaLances, queryTitulo);
   const descartados =
     buscaTitulo.length + buscaAngulo.length - relevantesTitulo.length - relevantesAngulo.length;
 
@@ -154,23 +168,37 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // espaço: são 550–650 palavras e o texto não se sustenta só com data e canal.
   // A tabela oficial entra logo depois dos primeiros resultados: número de
   // notícia anterior à última rodada não serve para pontos e posição.
+  // Em pós-jogo a cobertura do jogo vem primeiro: sem gols e autores o texto
+  // vira análise de tabela.
   const resultados = (
-    pauta.formato === 'onde_assistir'
+    pauta.formato === 'pos_jogo'
       ? [
-          ...servicoLimpo.slice(0, 2),
-          ...contextoLimpo.slice(0, 3),
-          ...relevantesTabela,
-          ...servicoLimpo.slice(2),
-          ...tituloLimpo,
-          ...anguloLimpo,
-        ]
-      : [
+          ...relevantesFicha.slice(0, 3),
+          ...relevantesLances.slice(0, 2),
           ...tituloLimpo.slice(0, 2),
           ...relevantesTabela.slice(0, 2),
+          ...relevantesFicha.slice(3),
+          ...relevantesLances.slice(2),
           ...tituloLimpo.slice(2, 4),
           ...relevantesTabela.slice(2),
           ...anguloLimpo,
         ]
+      : pauta.formato === 'onde_assistir'
+        ? [
+            ...servicoLimpo.slice(0, 2),
+            ...contextoLimpo.slice(0, 3),
+            ...relevantesTabela,
+            ...servicoLimpo.slice(2),
+            ...tituloLimpo,
+            ...anguloLimpo,
+          ]
+        : [
+            ...tituloLimpo.slice(0, 2),
+            ...relevantesTabela.slice(0, 2),
+            ...tituloLimpo.slice(2, 4),
+            ...relevantesTabela.slice(2),
+            ...anguloLimpo,
+          ]
   )
     .filter((r) => pareceArtigo(r.url) && !seen.has(r.url) && seen.add(r.url))
     .slice(0, 10);
@@ -196,7 +224,11 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // data, posição e escalação. Reportagem também precisa de matéria-prima
   // para sustentar seções sem reafirmar a mesma tese.
   const limiteFatos =
-    pauta.formato === 'onde_assistir' ? 12 : pauta.formato === 'reportagem' ? 10 : 8;
+    pauta.formato === 'onde_assistir'
+      ? 12
+      : pauta.formato === 'reportagem' || pauta.formato === 'pos_jogo'
+        ? 10
+        : 8;
 
   const { data, tokens, costUsd, model } = await chatJSON({
     schema: DossieLLMSchema,
@@ -214,6 +246,19 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
           'que já foi enfrentado.',
           'Série de invencibilidade é por competição: não some jogos de torneios diferentes e',
           'não use contagem que não bata com a data da última derrota no Brasileirão.',
+          ...(precisaFicha
+            ? [
+                'Esta pauta é de pós-jogo: a ficha da partida é obrigatória, não só a análise.',
+                'Registre em fatos SEPARADOS: o placar final; cada gol com autor e minuto;',
+                'cartões e expulsões; substituições relevantes; e a ficha (estádio, competição,',
+                'arbitragem) quando a fonte trouxer. Não junte dois gols no mesmo fato.',
+                'Priorize a cobertura publicada depois do jogo (match report). Prévia, palpite,',
+                'prognóstico e odds não servem para resultado, mesmo que citem placar.',
+                'Não troque a narração do jogo por estatísticas de campanha: pontos, saldo e',
+                'probabilidade de título são contexto, não substituem gols e autores.',
+                'Se um dado do jogo não estiver nas frases, não invente: registre a lacuna.',
+              ]
+            : []),
           ...(precisaTabela
             ? [
                 'Esta pauta envolve classificação: pontos, posição e saldo de gols devem vir',
