@@ -1,6 +1,6 @@
 import { chatJSON } from '../lib/llm';
 import { loadKnowledgeFile } from '../lib/knowledge';
-import { searchWeb, fetchPage, extrairPalavrasChave, filtrarRelevantes, pareceArtigo, janelaNoticias, dominioPrimario } from '../lib/search';
+import { searchWeb, fetchPage, extrairPalavrasChave, filtrarRelevantes, pareceArtigo, janelaNoticias, dominioPrimario, dataPublicacaoDaPagina, dataNoCaminhoDaUrl, datasCoincidem, type SearchResult } from '../lib/search';
 import { dividirFrases, limparMarkdown, quoteUtil, pareceNavegacao, type Bloco } from '../lib/texto';
 import { track } from '../lib/logger';
 import { padroesConfrontoInvertido, resultadoDoConfrontoInvertido } from '../lib/confronto';
@@ -16,6 +16,29 @@ const FORMATOS_HISTORICOS = new Set(['flamengo_na_historia', 'cronica', 'opiniao
 
 function janelaParaPauta(pauta: Pauta): number {
   return FORMATOS_HISTORICOS.has(pauta.formato) ? 365 : janelaNoticias();
+}
+
+/**
+ * O provedor de busca às vezes indexa data errada (o ge datou de 17/11 um artigo
+ * de 19/11). A página é a fonte mais próxima do fato, mas a data dela só é
+ * aceita quando coincide com a do próprio caminho da URL: isso evita trocar a
+ * data de publicação por data de atualização.
+ */
+async function dataConfiavel(resultado: SearchResult): Promise<string | undefined> {
+  if (!resultado.publishedAt) return dataPublicacaoDaPagina(resultado.url);
+
+  const caminho = dataNoCaminhoDaUrl(resultado.url);
+  if (!caminho) return resultado.publishedAt;
+
+  const pagina = await dataPublicacaoDaPagina(resultado.url);
+  if (!pagina || !datasCoincidem(pagina, caminho)) return resultado.publishedAt;
+  if (datasCoincidem(resultado.publishedAt, pagina)) return resultado.publishedAt;
+
+  console.log(
+    `[pesquisador2] data corrigida pela página: ${resultado.publishedAt} → ${pagina} ` +
+      `(${resultado.url})`,
+  );
+  return pagina;
 }
 
 /**
@@ -210,9 +233,10 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
       ? limparMarkdown(r.rawContent).slice(0, 12000)
       : await fetchPage(r.url, 12000);
     if (!texto) continue;
+    const data = await dataConfiavel(r);
     for (const frase of dividirFrases(texto)) {
       if (pareceNavegacao(frase)) continue;
-      blocos.push({ url: r.url, titulo: r.title || r.source, frase, data: r.publishedAt });
+      blocos.push({ url: r.url, titulo: r.title || r.source, frase, data });
       if (blocos.length >= MAX_BLOCOS) break;
     }
     if (blocos.length >= MAX_BLOCOS) break;

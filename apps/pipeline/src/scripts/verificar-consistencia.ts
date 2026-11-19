@@ -24,6 +24,11 @@ import {
   inicioDoEvento,
   trechoTemData,
 } from '../bots/apurador';
+import {
+  dataNoCaminhoDaUrl,
+  dataPublicacaoNoHtml,
+  datasCoincidem,
+} from '../lib/search';
 import type { Fato, Fonte } from '@newsroom/types';
 import { momentosDiferentesDoJogo } from '../bots/conferidor';
 
@@ -447,6 +452,45 @@ console.log('14) Pós-jogo exige ficha técnica e cronologia');
       fichaTecnica: { partida: 'Flamengo x Athletico-PR' },
     }).length === 0,
     'placar sem gols não cobra cronologia',
+  );
+}
+
+console.log('15) Data de publicação declarada pela página');
+{
+  const html =
+    '<meta itemprop="datePublished" content="2026-11-19T03:00:20.802-03:00">' +
+    '<time itemprop="datePublished" datetime="2026-11-19T03:00:20-03:00"></time>';
+  ok(
+    dataPublicacaoNoHtml(html) === '2026-11-19T03:00:20.802-03:00',
+    'lê o meta de publicação da página',
+  );
+  ok(
+    dataPublicacaoNoHtml('<html><body>sem data</body></html>') === undefined,
+    'página sem meta não inventa data',
+  );
+  ok(
+    dataPublicacaoNoHtml('<meta property="article:published_time" content="2026-11-19T10:00:00Z">') ===
+      '2026-11-19T10:00:00Z',
+    'lê article:published_time',
+  );
+
+  ok(
+    dataNoCaminhoDaUrl(
+      'https://ge.globo.com/futebol/times/flamengo/noticia/2026/11/19/analise.ghtml',
+    ) === '2026-11-19T00:00:00.000Z',
+    'extrai a data do caminho da URL',
+  );
+  ok(
+    dataNoCaminhoDaUrl('https://www.cnnbrasil.com.br/esportes/flamengo-vence') === undefined,
+    'URL sem data não gera data',
+  );
+  ok(
+    datasCoincidem('2026-11-19T03:00:20.802-03:00', '2026-11-19T00:00:00.000Z'),
+    'data da página coincide com a do caminho',
+  );
+  ok(
+    !datasCoincidem('Tue, 17 Nov 2026 21:48:38 GMT', '2026-11-19T00:00:00.000Z'),
+    'data do provedor divergente não coincide',
   );
 }
 

@@ -294,6 +294,53 @@ export async function fetchPage(url: string, maxChars = 4000): Promise<string> {
   }
 }
 
+/** Data de publicação declarada pela própria página (JSON-LD ou meta). */
+export function dataPublicacaoNoHtml(html: string): string | undefined {
+  const candidatos = [
+    html.match(/"datePublished"\s*:\s*"([^"]+)"/i)?.[1],
+    html.match(
+      /<meta[^>]+(?:property|itemprop)=["'](?:article:published_time|datePublished)["'][^>]+content=["']([^"']+)["']/i,
+    )?.[1],
+    html.match(
+      /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|itemprop)=["'](?:article:published_time|datePublished)["']/i,
+    )?.[1],
+    html.match(/<time[^>]+itemprop=["']datePublished["'][^>]+datetime=["']([^"']+)["']/i)?.[1],
+  ];
+
+  for (const candidato of candidatos) {
+    if (!candidato) continue;
+    const data = new Date(candidato);
+    if (!Number.isNaN(data.getTime())) return candidato;
+  }
+  return undefined;
+}
+
+export async function dataPublicacaoDaPagina(url: string): Promise<string | undefined> {
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (!res.ok) return undefined;
+    return dataPublicacaoNoHtml(await res.text());
+  } catch {
+    return undefined;
+  }
+}
+
+/** Data embutida no caminho da URL (/{ano}/{mês}/{dia}/...), quando o veículo a usa. */
+export function dataNoCaminhoDaUrl(url: string): string | undefined {
+  const achado = url.match(/\/(20\d{2})\/(\d{2})\/(\d{2})\//);
+  if (!achado) return undefined;
+  const data = new Date(Date.UTC(Number(achado[1]), Number(achado[2]) - 1, Number(achado[3])));
+  return Number.isNaN(data.getTime()) ? undefined : data.toISOString();
+}
+
+/** Duas datas caem no mesmo dia (folga para fuso horário). */
+export function datasCoincidem(a: string, b: string, toleranciaDias = 1): boolean {
+  const da = new Date(a);
+  const db = new Date(b);
+  if (Number.isNaN(da.getTime()) || Number.isNaN(db.getTime())) return false;
+  return Math.abs(da.getTime() - db.getTime()) <= toleranciaDias * 86_400_000;
+}
+
 function safeHostname(url: string): string {
   try {
     return new URL(url).hostname;
