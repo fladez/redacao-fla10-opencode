@@ -71,7 +71,10 @@ export async function newsroomWorkflow(briefing: string): Promise<NewsroomResult
 
   // ⑤ Apurador — checagem
   const referencia = pautaTriada.dataAlvo ?? pautaTriada.dataCriacao;
-  const dossieApurado = await apurar(dossie, referencia);
+  const dossieApurado = await apurar(dossie, referencia, {
+    formato: pautaTriada.formato,
+    inicioEvento: pautaTriada.dataAlvo,
+  });
   const { fatos: fatosTemporais } = rebaixarFatosFuturosDesatualizados(
     dossieApurado.fatos,
     referencia,

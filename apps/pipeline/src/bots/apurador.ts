@@ -6,10 +6,25 @@ import { dominioPrimario } from '../lib/search';
 import { normalizarParaBusca } from '../lib/consistencia';
 import { CategorizacaoSchema, DivergenciasSchema } from './schemas';
 import { EXEMPLO_CATEGORIZACAO } from './exemplos';
-import type { Dossie, Fato } from '@newsroom/types';
+import type { Dossie, Fato, Fonte, FormatoMateria } from '@newsroom/types';
 
 const MESES =
   'janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro';
+
+const NUMERO_DO_MES: Record<string, number> = {
+  janeiro: 0,
+  fevereiro: 1,
+  marco: 2,
+  abril: 3,
+  maio: 4,
+  junho: 5,
+  julho: 6,
+  agosto: 7,
+  setembro: 8,
+  outubro: 9,
+  novembro: 10,
+  dezembro: 11,
+};
 
 /** Alegação sobre o calendário: não se prova por notícia, só por agenda oficial. */
 export const FATO_DE_PROXIMO_JOGO =
@@ -25,6 +40,110 @@ export function ehFatoDeProximoJogo(descricao: string): boolean {
  */
 export const FATOS_VOLATEIS =
   /\b(invict|sem perder|sem sofrer|aproveitamento|s[ée]rie de \d+|h[áa] \d+ jogos)|(?:\bcom \d+ pontos\b)|(?:\b\d+[ºª] (?:lugar|posi[çc][ãa]o))|(?:\b(?:primeir|segund|terceir)[oa] (?:lugar|posi[çc][ãa]o))/i;
+
+/**
+ * Página de previsão/prévia: "We say: 3-1", "prediction", "palpite", "odds".
+ * É opinião publicada antes do evento — não é resultado nem fato consumado.
+ */
+export const MARCADOR_DE_PREVISAO =
+  /\b(predictions?|preview|we say|palpite|progn[óo]stico|odds|apostas?|betting|possible lineups|probable lineups|team news)\b/i;
+
+export function fonteDePrevisao(fonte: Fonte): boolean {
+  const texto = [fonte.titulo, fonte.url, fonte.quote].filter(Boolean).join(' ');
+  return MARCADOR_DE_PREVISAO.test(texto);
+}
+
+/** Fato que afirma resultado de partida: placar, gols, autores, virada. */
+export const FATO_DE_RESULTADO =
+  /\b(?:venceu|vencer|derrotou|derrotar|bateu|superou|empatou|empate|virou|virada|placar|resultado|gols?|goleada|p[êe]nalti|vit[óo]ria|derrota)\b/i;
+
+export function fatoDeResultado(descricao: string): boolean {
+  return FATO_DE_RESULTADO.test(descricao);
+}
+
+export interface ContextoApuracao {
+  formato?: FormatoMateria;
+  /** Início da partida/evento, quando conhecido. */
+  inicioEvento?: Date;
+}
+
+/**
+ * Janela usada quando o início do evento não é conhecido: cobertura de
+ * pós-jogo sai poucas horas depois da partida; prévia do dia anterior fica
+ * de fora. Configurável para operações que publiquem mais tarde.
+ */
+function janelaResultadoHoras(): number {
+  const bruto = Number(process.env.JANELA_RESULTADO_HORAS);
+  return Number.isFinite(bruto) && bruto > 0 ? bruto : 24;
+}
+
+/**
+ * Início do evento para o fato: data explícita na afirmação ("18 de
+ * novembro") ou, sem ela, a janela de pós-jogo contada da referência.
+ */
+export function inicioDoEvento(
+  fato: Fato,
+  referencia: Date,
+  inicioEvento?: Date,
+): Date {
+  if (inicioEvento) return inicioEvento;
+
+  const data = dataDaAfirmacao(fato.descricao);
+  if (data) {
+    const [dia, , mes] = data.split(' ');
+    const numeroMes = NUMERO_DO_MES[mes];
+    if (numeroMes !== undefined) {
+      let inicio = new Date(
+        Date.UTC(referencia.getUTCFullYear(), numeroMes, Number(dia)),
+      );
+      // Fato de dezembro lido em janeiro pertence ao ano anterior.
+      if (inicio.getTime() - referencia.getTime() > 30 * 86_400_000) {
+        inicio = new Date(
+          Date.UTC(referencia.getUTCFullYear() - 1, numeroMes, Number(dia)),
+        );
+      }
+      return inicio;
+    }
+  }
+
+  return new Date(referencia.getTime() - janelaResultadoHoras() * 3_600_000);
+}
+
+/**
+ * A fonte foi publicada depois do início do evento? Sem data legível não há
+ * como provar, mas a ausência também não é prova de erro — não penaliza.
+ */
+export function fontePublicadaDepois(fonte: Fonte, inicio: Date): boolean {
+  const data = fonte.data ? new Date(fonte.data) : null;
+  if (!data || Number.isNaN(data.getTime())) return true;
+  return data.getTime() >= inicio.getTime();
+}
+
+/**
+ * Por que o fato não pode ser confirmado pelas fontes atuais.
+ * - previsao: todas as fontes são prévia/palpite;
+ * - anterior_ao_jogo: em pós-jogo, resultado sem fonte publicada depois do
+ *   início da partida.
+ */
+export function impedimentoParaConfirmar(
+  fato: Fato,
+  referencia: Date,
+  contexto: ContextoApuracao = {},
+): 'previsao' | 'anterior_ao_jogo' | null {
+  if (fato.fontes.length === 0) return null;
+
+  const uteis = fato.fontes.filter((fonte) => !fonteDePrevisao(fonte));
+  if (uteis.length === 0) return 'previsao';
+
+  if (contexto.formato !== 'pos_jogo' || !fatoDeResultado(fato.descricao)) {
+    return null;
+  }
+
+  const inicio = inicioDoEvento(fato, referencia, contexto.inicioEvento);
+  return uteis.some((fonte) => fontePublicadaDepois(fonte, inicio))
+    ? null
+    : 'anterior_ao_jogo';
+}
 
 /**
  * Data por extenso citada na afirmação ("18 de novembro"), normalizada.
@@ -69,7 +188,11 @@ export function escolherVencedora(a: Fato, b: Fato): 'a' | 'b' {
  * Apurador — verifica todas as informações do dossiê.
  * Categoriza as afirmações e resolve divergências, atualizando a pesquisa.
  */
-export async function apurar(dossie: Dossie, referencia: Date = new Date()): Promise<Dossie> {
+export async function apurar(
+  dossie: Dossie,
+  referencia: Date = new Date(),
+  contexto: ContextoApuracao = {},
+): Promise<Dossie> {
   const inicio = Date.now();
 
   const [apuracao, criterios, verificacao] = await Promise.all([
@@ -109,6 +232,11 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
           'Não confirme o que é apenas relato; não rebaixe um fato sem motivo.',
           'Fato com quote VERIFICADO na fonte pode ser confirmada/atribuida.',
           'Fato com quote NÃO VERIFICADO não pode ser confirmada nem atribuida.',
+          'Fonte de previsão ou prévia (prediction, preview, "we say", palpite, prognóstico,',
+          'odds, aposta) é opinião publicada antes do evento: não confirma placar, resultado',
+          'nem autores.',
+          'Em pós-jogo, placar, gols e autores só se confirmam com fonte publicada depois do',
+          'início da partida.',
           'sustenta: true somente se o trecho comprovar a afirmação; false se não comprovar.',
           'Fato marcado [FORA DA JANELA TEMPORAL] tem fonte antiga demais: no máximo contexto.',
           'Fato que chama alguém de "próximo adversário" só é confirmada se o trecho trouxer',
@@ -148,6 +276,8 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
     ],
   });
 
+  const impedidos = { previsao: 0, anterior_ao_jogo: 0 };
+
   const fatos: Fato[] = dossie.fatos.map((original, indice) => {
     // Fonte só é primária em domínio oficial; site de comércio, agregador ou
     // biografia não pode elevar o fato a "confirmada".
@@ -160,6 +290,16 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
       ),
     };
 
+    // Previsão não é resultado; e pós-jogo exige fonte posterior à partida.
+    // O impedimento também bloqueia o resgate pelo quote verificado: o trecho
+    // existe na página, mas não prova o que a afirmação diz.
+    const impedimento = impedimentoParaConfirmar(
+      originalAjustado,
+      referencia,
+      contexto,
+    );
+    const verificacaoSustenta = verificacao[indice] && impedimento === null;
+
     const categorizado = data.fatos.find((f) => f.indice === indice);
     let categoria: Fato['categoria'] = categorizado?.categoria ?? 'nao_confirmada';
     let score: number = categorizado?.score ?? 0;
@@ -170,12 +310,12 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
       categoria = 'nao_confirmada';
       score = Math.min(score, 0.3);
     }
-    if (!verificacao[indice] && (categoria === 'confirmada' || categoria === 'atribuida')) {
+    if (!verificacaoSustenta && (categoria === 'confirmada' || categoria === 'atribuida')) {
       categoria = 'nao_confirmada';
       score = Math.min(score, 0.3);
     }
     // Quote verificado resgata fato que o modelo marcou como não confirmado.
-    if (verificacao[indice] && categoria === 'nao_confirmada') {
+    if (verificacaoSustenta && categoria === 'nao_confirmada') {
       const padrao = categoriaPorHierarquia(originalAjustado);
       categoria = padrao.categoria === 'nao_confirmada' ? 'atribuida' : padrao.categoria;
       score = Math.max(score, padrao.score);
@@ -183,7 +323,7 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
 
     // Regra dura: source antiga demais não sustenta o fato como atual.
     if (foraJanela[indice]) {
-      if (sustentado && verificacao[indice]) {
+      if (sustentado && verificacaoSustenta) {
         categoria = 'contexto';
         score = Math.min(score, 0.5);
       } else if (categoria === 'confirmada' || categoria === 'atribuida') {
@@ -217,6 +357,14 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
       score = Math.min(score, 0.25);
     }
 
+    // A fonte pode ser verdadeira e ainda assim não provar o fato: previsão
+    // publicada antes do jogo e cobertura antiga não confirmam o resultado.
+    if (impedimento && (categoria === 'confirmada' || categoria === 'atribuida')) {
+      categoria = 'nao_confirmada';
+      score = Math.min(score, 0.2);
+      impedidos[impedimento] += 1;
+    }
+
     return {
       ...originalAjustado,
       categoria,
@@ -225,6 +373,17 @@ export async function apurar(dossie: Dossie, referencia: Date = new Date()): Pro
       divergencias: [],
     };
   });
+
+  if (impedidos.previsao > 0) {
+    console.log(
+      `[apurador] ${impedidos.previsao} fato(s) sem confirmação: fonte de previsão`,
+    );
+  }
+  if (impedidos.anterior_ao_jogo > 0) {
+    console.log(
+      `[apurador] ${impedidos.anterior_ao_jogo} fato(s) de resultado sem fonte posterior ao jogo`,
+    );
+  }
 
   const omitidos = dossie.fatos.length - data.fatos.length;
   if (omitidos > 0) {

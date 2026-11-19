@@ -155,7 +155,10 @@ export async function executarPipeline(
 
   // ⑤ Apurador
   const referencia = new Date();
-  const dossieApurado = await apurar(dossie, pautaTriada.dataAlvo ?? pautaTriada.dataCriacao);
+  const dossieApurado = await apurar(dossie, pautaTriada.dataAlvo ?? pautaTriada.dataCriacao, {
+    formato: pautaTriada.formato,
+    inicioEvento: pautaTriada.dataAlvo,
+  });
   const { fatos: fatosTemporais, rebaixados } = rebaixarFatosFuturosDesatualizados(
     dossieApurado.fatos,
     referencia,

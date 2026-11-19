@@ -16,8 +16,14 @@ import {
   dataDaAfirmacao,
   ehFatoDeProximoJogo,
   escolherVencedora,
+  fatoDeResultado,
+  fonteDePrevisao,
+  fontePublicadaDepois,
+  impedimentoParaConfirmar,
+  inicioDoEvento,
   trechoTemData,
 } from '../bots/apurador';
+import type { Fato, Fonte } from '@newsroom/types';
 
 let falhas = 0;
 
@@ -311,6 +317,84 @@ ok(
   ).length === 0,
   'uma ressalva isolada não vira problema',
 );
+
+console.log('12) Fonte de previsão e janela do pós-jogo');
+{
+  const referencia = new Date('2026-11-19T05:30:00Z');
+  const previa: Fonte = {
+    url:
+      'https://www.sportsmole.co.uk/football/flamengo/preview/' +
+      'flamengo-vs-athletico-pr-prediction-team-news-lineups_609284.html',
+    titulo: 'Preview: Flamengo vs Athletico Paranaense - prediction, team news, lineups',
+    hierarquia: 'jornalistica',
+    data: 'Tue, 17 Nov 2026 19:11:39 GMT',
+    quote: 'We say: Flamengo 3-1 Athletico Paranaense',
+  };
+  const cobertura: Fonte = {
+    url: 'https://ge.globo.com/futebol/brasileirao/jogo/flamengo-x-athletico-pr/',
+    titulo: 'Flamengo vira sobre o Athletico-PR e vence por 2 a 1',
+    hierarquia: 'jornalistica',
+    data: 'Wed, 18 Nov 2026 23:40:00 GMT',
+    quote:
+      'O Flamengo venceu o Athletico-PR por 2 a 1, de virada, com gols de Carrascal e Jorginho.',
+  };
+  const fatoPlacar = (
+    fontes: Fonte[],
+    descricao = 'O Flamengo venceu o Athletico-PR por 3 a 1.',
+  ): Fato => ({
+    descricao,
+    categoria: 'confirmada',
+    score: 0.95,
+    divergencias: [],
+    fontes,
+  });
+
+  ok(fonteDePrevisao(previa), 'reconhece página de previsão/palpite');
+  ok(!fonteDePrevisao(cobertura), 'cobertura de pós-jogo não é previsão');
+  ok(
+    impedimentoParaConfirmar(fatoPlacar([previa]), referencia, { formato: 'pos_jogo' }) ===
+      'previsao',
+    'previsão não confirma placar',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar([{ ...cobertura, data: 'Tue, 17 Nov 2026 20:37:13 GMT' }]),
+      referencia,
+      { formato: 'pos_jogo' },
+    ) === 'anterior_ao_jogo',
+    'em pós-jogo, fonte anterior à partida não confirma placar',
+  );
+  ok(
+    impedimentoParaConfirmar(fatoPlacar([cobertura]), referencia, { formato: 'pos_jogo' }) ===
+      null,
+    'fonte publicada depois da partida confirma o placar',
+  );
+  ok(
+    impedimentoParaConfirmar(fatoPlacar([cobertura]), referencia, { formato: 'reportagem' }) ===
+      null,
+    'janela do pós-jogo só vale para pos_jogo',
+  );
+  ok(
+    fatoDeResultado('O Flamengo venceu o Athletico-PR por 2 a 1.'),
+    'reconhece fato de resultado',
+  );
+  ok(!fatoDeResultado('O Flamengo chegou a 79 pontos.'), 'pontuação não é fato de resultado');
+  ok(
+    inicioDoEvento(
+      fatoPlacar([cobertura], 'A virada aconteceu em 18 de novembro.'),
+      referencia,
+    ).toISOString() === '2026-11-18T00:00:00.000Z',
+    'data da afirmação define o início do evento',
+  );
+  ok(
+    !fontePublicadaDepois(previa, new Date('2026-11-18T00:00:00Z')),
+    'fonte de 17/11 não é posterior ao jogo de 18/11',
+  );
+  ok(
+    fontePublicadaDepois(cobertura, new Date('2026-11-18T00:00:00Z')),
+    'fonte de 18/11 é posterior ao início do jogo',
+  );
+}
 
 if (falhas > 0) {
   console.error(`\n${falhas} verificação(ões) falharam.`);
