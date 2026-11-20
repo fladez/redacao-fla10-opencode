@@ -102,7 +102,7 @@ export async function executarPipeline(
   });
 
   // ② Pesquisador 1
-  const pauta = await pesquisar1(pautaEditor.tituloProvisorio);
+  const pauta = await pesquisar1(pautaEditor);
   await emitir({
     etapa: 'pesquisador1',
     mensagem: `Pauta proposta: ${pauta.tituloProvisorio} (${pauta.formato})`,

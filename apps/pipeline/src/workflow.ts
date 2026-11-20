@@ -44,7 +44,7 @@ export async function newsroomWorkflow(briefing: string): Promise<NewsroomResult
   const pautaEditor = await editorPlanejar(briefing);
 
   // ② Pesquisador 1 — prospecção
-  const pauta = await pesquisar1(pautaEditor.tituloProvisorio);
+  const pauta = await pesquisar1(pautaEditor);
 
   // ③ Conferidor — triagem
   const pautaTriada = await conferir(pauta);
