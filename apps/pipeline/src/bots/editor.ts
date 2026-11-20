@@ -34,6 +34,7 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
           'Formatos disponíveis (escolha pelo pedido do briefing, não pelo exemplo):',
           ...Object.entries(FORMATOS).map(([nome, info]) => `- ${nome}: ${info.descricao}`),
           'Se o briefing pedir "onde assistir", "onde ver" ou "onde acompanhar", o formato é onde_assistir.',
+          'Se o briefing descrever jogo já disputado ("como foi", placar, gols, virada), o formato é pos_jogo.',
           'pre_jogo é a prévia do jogo (contexto, momento, escalações); onde_assistir é o serviço (canais, horário, local).',
           'Evite duplicar pautas já publicadas ou reservadas.',
           'Responda em JSON, seguindo exatamente estas chaves e tipos:\n' + EXEMPLO_PAUTA,

@@ -133,6 +133,21 @@ const PEDIDOS_DE_SERVICO = [
 ];
 
 /**
+ * O briefing descreve um jogo já disputado. Placar, "como foi" e "de virada"
+ * só aparecem depois da partida; um sinal desses vence a classificação do
+ * modelo, que tendia a rotular tudo como reportagem.
+ */
+const SINAIS_DE_POS_JOGO = [
+  /\bcomo foi\b/,
+  /\bde virada\b/,
+  /\bpos[- ]?jogo\b/,
+  /\bficha (?:tecnica|do jogo)\b/,
+  /\bmelhores momentos\b/,
+  /\bgols? (?:de|do|da|dos|das)\b/,
+  /\b\d{1,2}\s*(?:a|x)\s*\d{1,2}\b/,
+];
+
+/**
  * O Editor errava o formato: todo briefing de jogo virava `pre_jogo`, mesmo
  * quando o pedido era o serviço ("onde assistir", "onde ver"). O modelo é
  * orientado no prompt, mas a decisão precisa ser estável — o pedido explícito
@@ -140,7 +155,7 @@ const PEDIDOS_DE_SERVICO = [
  */
 export function formatoSugeridoPeloBriefing(briefing: string): FormatoMateria | null {
   const texto = normalizar(briefing);
-  return PEDIDOS_DE_SERVICO.some((padrao) => padrao.test(texto))
-    ? 'onde_assistir'
-    : null;
+  if (PEDIDOS_DE_SERVICO.some((padrao) => padrao.test(texto))) return 'onde_assistir';
+  if (SINAIS_DE_POS_JOGO.some((padrao) => padrao.test(texto))) return 'pos_jogo';
+  return null;
 }

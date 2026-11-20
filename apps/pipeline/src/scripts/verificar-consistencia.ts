@@ -29,6 +29,7 @@ import {
   dataPublicacaoNoHtml,
   datasCoincidem,
 } from '../lib/search';
+import { formatoSugeridoPeloBriefing } from '../lib/formatos';
 import type { Fato, Fonte } from '@newsroom/types';
 import { momentosDiferentesDoJogo } from '../bots/conferidor';
 
@@ -491,6 +492,31 @@ console.log('15) Data de publicação declarada pela página');
   ok(
     !datasCoincidem('Tue, 17 Nov 2026 21:48:38 GMT', '2026-11-19T00:00:00.000Z'),
     'data do provedor divergente não coincide',
+  );
+}
+
+console.log('16) Formato sugerido pelo briefing');
+{
+  ok(
+    formatoSugeridoPeloBriefing('Flamengo x Athletico-PR: como foi a virada por 2 a 1') ===
+      'pos_jogo',
+    'briefing de jogo disputado vira pos_jogo',
+  );
+  ok(
+    formatoSugeridoPeloBriefing('Flamengo 2 a 1 Athletico-PR: a ficha do jogo') === 'pos_jogo',
+    'placar no briefing vira pos_jogo',
+  );
+  ok(
+    formatoSugeridoPeloBriefing('Flamengo x Palmeiras: onde assistir ao vivo') === 'onde_assistir',
+    'serviço continua vencendo o formato',
+  );
+  ok(
+    formatoSugeridoPeloBriefing('Flamengo x Palmeiras: provável escalação e desfalques') === null,
+    'prévia sem sinal de resultado fica com o modelo',
+  );
+  ok(
+    formatoSugeridoPeloBriefing('A virada de 2019 na história do Flamengo') === null,
+    'briefing histórico não é forçado para pos_jogo',
   );
 }
 
