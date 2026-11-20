@@ -1,4 +1,4 @@
-import type { Dossie, Draft } from '@newsroom/types';
+import type { Dossie, Draft, Fato } from '@newsroom/types';
 import { FORMATOS } from './formatos';
 
 export interface Problema {
@@ -548,7 +548,6 @@ function verificarResumoNoCorpo(corpo: string): Problema[] {
 
 /** Formatos de jogo que exigem ficha técnica no pacote final. */
 const FORMATOS_COM_FICHA = new Set(['onde_assistir', 'pre_jogo', 'pos_jogo']);
-
 export function verificarFichaTecnica(
   corpo: string,
   formato: Draft['formato'],
@@ -599,6 +598,80 @@ export function verificarFichaTecnica(
   return problemas;
 }
 
+/** Números que identificam um fato; separador de milhar não conta ("68.545" = 68545). */
+function numerosDe(texto: string): string[] {
+  return (texto.match(/\d[\d.,]*\d|\d/g) ?? [])
+    .map((numero) => numero.replace(/\D/g, ''))
+    .filter((numero) => numero.length >= 2);
+}
+
+/**
+ * Fatos cujos números não aparecem no texto: apuração que ficou fora da matéria.
+ * Fato sem número fica de fora da conta — não há como medir paráfrase.
+ */
+export function fatosNaoAproveitados(corpo: string, fatos: Fato[]): Fato[] {
+  const numeros = new Set(numerosDe(textoPlano(corpo)));
+  return fatos.filter((fato) => {
+    const doFato = numerosDe(fato.descricao);
+    if (doFato.length === 0) return false;
+    return !doFato.some((numero) => numeros.has(numero));
+  });
+}
+
+/** Citações do dossiê que não aparecem no texto (comparadas pelas primeiras palavras). */
+export function citacoesNaoAproveitadas(corpo: string, citacoes: string[]): string[] {
+  const texto = normalizar(textoPlano(corpo));
+  return citacoes.filter((citacao) => {
+    const inicio = normalizar(citacao).split(' ').slice(0, 6).join(' ');
+    return inicio.split(' ').length >= 5 && !texto.includes(inicio);
+  });
+}
+
+/**
+ * Pós-jogo com dossiê rico e texto magro: fatos com números ignorados e nenhuma
+ * citação usada. Não é erro factual; é matéria que desperdiça apuração.
+ */
+function verificarAproveitamento(
+  corpo: string,
+  formato: Draft['formato'],
+  dossie?: Pick<Dossie, 'fatos' | 'citacoes' | 'dados'>,
+): Problema[] {
+  if (formato !== 'pos_jogo' || !dossie) return [];
+
+  const confirmados = dossie.fatos.filter(
+    (f) =>
+      f.categoria === 'confirmada' ||
+      f.categoria === 'contexto' ||
+      f.categoria === 'atribuida',
+  );
+  const naoUsados = fatosNaoAproveitados(corpo, confirmados);
+  const problemas: Problema[] = [];
+
+  if (naoUsados.length >= 2) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: `${naoUsados.length} fatos do dossiê não usados`,
+      sugestao:
+        'Incorporar os fatos apurados que ficaram de fora: ' +
+        naoUsados
+          .slice(0, 3)
+          .map((f) => f.descricao)
+          .join(' / '),
+    });
+  }
+
+  const citacoes = dossie.citacoes ?? [];
+  if (citacoes.length > 0 && citacoesNaoAproveitadas(corpo, citacoes).length === citacoes.length) {
+    problemas.push({
+      tipo: 'formatacao',
+      trecho: 'Citação disponível não aproveitada',
+      sugestao: `Usar a citação com atribuição: "${citacoes[0].slice(0, 120)}"`,
+    });
+  }
+
+  return problemas;
+}
+
 /** Todas as checagens automáticas de uma matéria. */
 /** Ressalvas genéricas: comentam o que o dado não prova em vez de informar. */
 const RESSALVAS_GENERICAS: Array<[RegExp, string]> = [
@@ -642,6 +715,7 @@ export function checarTexto(
     ...verificarDiscursoMeta(corpo),
     ...verificarFormatacao(corpo),
     ...verificarFichaTecnica(corpo, formato, draft),
+    ...verificarAproveitamento(corpo, formato, dossie),
     ...verificarRepeticoes(corpo),
     ...verificarRessalvas(corpo),
     ...verificarTamanho(corpo, formato, dossie),

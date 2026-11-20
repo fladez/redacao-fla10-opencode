@@ -148,6 +148,30 @@ const SINAIS_DE_POS_JOGO = [
 ];
 
 /**
+ * Exigências estruturais do formato que não se resumem a tamanho.
+ * O modelo tende a cumprir a contagem de palavras e esquecer a composição.
+ */
+export function exigenciasDoFormato(formato: FormatoMateria): string[] {
+  if (formato === 'pos_jogo') {
+    return [
+      'A abertura traz placar, competição e local.',
+      'A cronologia percorre o jogo em ordem, com os gols e os demais lances que os fatos',
+      'trouxerem (finalização, defesa, trave, substituição, cartão), cada gol com autor e minuto.',
+      'Se o dossiê trouxer citação, use ao menos uma com atribuição nominal.',
+      'A consequência competitiva usa só os números do dossiê.',
+      'A ficha técnica fecha a matéria.',
+    ];
+  }
+  if (formato === 'onde_assistir' || formato === 'pre_jogo') {
+    return [
+      'Data, horário, local e transmissão aparecem uma vez, no serviço e na ficha técnica.',
+      'O contexto (momento, desfalques, o que o jogo vale) sustenta as seções seguintes.',
+    ];
+  }
+  return [];
+}
+
+/**
  * O Editor errava o formato: todo briefing de jogo virava `pre_jogo`, mesmo
  * quando o pedido era o serviço ("onde assistir", "onde ver"). O modelo é
  * orientado no prompt, mas a decisão precisa ser estável — o pedido explícito

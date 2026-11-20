@@ -2,8 +2,8 @@ import { chatJSON } from '../lib/llm';
 import { loadKnowledgeFile } from '../lib/knowledge';
 import { searchKnowledge } from '../lib/rag';
 import { track } from '../lib/logger';
-import { FORMATOS } from '../lib/formatos';
-import { contarPalavras, faixaDoDossie, normalizarFormatacao, verificarRepeticoes } from '../lib/checagens';
+import { FORMATOS, exigenciasDoFormato } from '../lib/formatos';
+import { contarPalavras, faixaDoDossie, fatosNaoAproveitados, normalizarFormatacao, verificarRepeticoes } from '../lib/checagens';
 import { DraftLLMSchema, ExpansaoSchema } from './schemas';
 import { EXEMPLO_DRAFT } from './exemplos';
 import type { Draft, Dossie, Fato, Pauta } from '@newsroom/types';
@@ -150,6 +150,7 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
                 'saldo e probabilidade de título são contexto, não substituem a narração.',
               ]
             : []),
+          ...exigenciasDoFormato(pauta.formato),
           'Em formatos de jogo (onde_assistir, pre_jogo, pos_jogo), a fichaTecnica é',
           'obrigatória: preencha partida, data, estádio e competição com o que o dossiê',
           'sustenta. Nos demais formatos, omita a chave.',
@@ -223,8 +224,17 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
       const atual = contarPalavras(atualHtml);
       if (atual >= faixa.min) break;
 
+      // O dossiê pode ter ficado maior que o texto: desenvolver o que não foi
+      // usado é o caminho honesto para crescer, em vez de reescrever o já dito.
+      const naoUsados = fatosNaoAproveitados(atualHtml, [
+        ...fatosConfirmados,
+        ...fatosAtribuidos,
+      ]);
+      const todosOsFatos = [...fatosConfirmados, ...fatosAtribuidos];
+
       console.log(
-        `[jornalista] texto curto (${atual} palavras): expansão ${tentativa} para ${faixa.min}+`,
+        `[jornalista] texto curto (${atual} palavras): expansão ${tentativa} para ${faixa.min}+` +
+          (naoUsados.length > 0 ? ` · ${naoUsados.length} fato(s) ainda não usados` : ''),
       );
       try {
         const expansao = await chatJSON({
@@ -240,6 +250,7 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
                 `Faltam ${faixa.min - atual} palavras.`,
                 'Expanda cada seção com informação que já está nos fatos fornecidos:',
                 'mecanismo, consequência, contexto histórico e comparação.',
+                'Comece pelos fatos que ainda não aparecem no texto: cada um rende uma passagem nova.',
                 'Proibido inventar fatos, números, declarações ou cenas novas.',
                 'Proibido criar citações, comunicados ou falas entre aspas:',
                 'só use citação que já esteja nos fatos fornecidos.',
@@ -257,8 +268,15 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
                 'Seções atuais:',
                 JSON.stringify(secoes, null, 2),
                 '',
+                ...(naoUsados.length > 0
+                  ? [
+                      'Fatos apurados que ainda não foram usados (desenvolva primeiro):',
+                      naoUsados.map((f) => `- ${f.descricao}`).join('\n'),
+                      '',
+                    ]
+                  : []),
                 'Fatos disponíveis (use apenas eles):',
-                [...fatosConfirmados, ...fatosAtribuidos].map((f) => `- ${f.descricao}`).join('\n'),
+                todosOsFatos.map((f) => `- ${f.descricao}`).join('\n'),
               ].join('\n'),
             },
           ],

@@ -7,7 +7,9 @@ import {
   type PacoteTextual,
 } from '../lib/consistencia';
 import {
+  citacoesNaoAproveitadas,
   discursoMetaNoTexto,
+  fatosNaoAproveitados,
   verificarFichaTecnica,
   verificarRepeticoes,
   verificarRessalvas,
@@ -29,7 +31,7 @@ import {
   dataPublicacaoNoHtml,
   datasCoincidem,
 } from '../lib/search';
-import { formatoSugeridoPeloBriefing } from '../lib/formatos';
+import { formatoSugeridoPeloBriefing, exigenciasDoFormato } from '../lib/formatos';
 import type { Fato, Fonte } from '@newsroom/types';
 import { momentosDiferentesDoJogo } from '../bots/conferidor';
 
@@ -518,6 +520,52 @@ console.log('16) Formato sugerido pelo briefing');
     formatoSugeridoPeloBriefing('A virada de 2019 na história do Flamengo') === null,
     'briefing histórico não é forçado para pos_jogo',
   );
+}
+
+console.log('17) Aproveitamento do dossiê e exigências do formato');
+{
+  const fato = (descricao: string): Fato => ({
+    descricao,
+    categoria: 'confirmada',
+    fontes: [],
+    score: 0,
+    quoteVerificado: true,
+    divergencias: [],
+  });
+
+  const corpo =
+    '<p>O Flamengo venceu por 2 a 1 diante de 68.545 torcedores.</p>';
+  const fatos = [
+    fato('O público foi de 68.545 torcedores.'),
+    fato('O Flamengo teve 60% de posse de bola.'),
+    fato('O jogo ocorreu no Maracanã.'),
+  ];
+  const naoUsados = fatosNaoAproveitados(corpo, fatos);
+  ok(naoUsados.length === 1, 'só o fato com número ausente é apontado');
+  ok(
+    naoUsados[0].descricao.includes('60%'),
+    'fato com número fora do texto é identificado',
+  );
+  ok(
+    !naoUsados.some((f) => f.descricao.includes('Maracanã')),
+    'fato sem número não é medido por essa via',
+  );
+
+  ok(
+    citacoesNaoAproveitadas(corpo, ['O time soube sofrer e virou com calma no segundo tempo']).length ===
+      1,
+    'citação ausente é apontada',
+  );
+  ok(
+    citacoesNaoAproveitadas(
+      '<p>O técnico disse: "O time soube sofrer e virou com calma no segundo tempo".</p>',
+      ['O time soube sofrer e virou com calma no segundo tempo'],
+    ).length === 0,
+    'citação presente não é apontada',
+  );
+
+  ok(exigenciasDoFormato('pos_jogo').length > 0, 'pós-jogo tem exigências estruturais');
+  ok(exigenciasDoFormato('reportagem').length === 0, 'reportagem não herda exigências do jogo');
 }
 
 if (falhas > 0) {

@@ -7,6 +7,7 @@ import { padroesConfrontoInvertido, resultadoDoConfrontoInvertido } from '../lib
 import { preferirTransmissaoOficial } from '../lib/servico';
 import { DossieLLMSchema } from './schemas';
 import { EXEMPLO_DOSSIE } from './exemplos';
+import { normalizarParaBusca } from '../lib/consistencia';
 import type { Dossie, Fonte, Fato, Pauta } from '@newsroom/types';
 
 const MAX_BLOCOS = 300;
@@ -98,36 +99,54 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     `${pauta.tituloProvisorio} ${pauta.angulo}`,
   );
 
-  const [buscaContexto, buscaTabela, buscaTabelaOficial, buscaAgenda, buscaFicha, buscaLances] =
-    await Promise.all([
-      pauta.formato === 'onde_assistir'
-        ? searchWeb(`${queryTitulo} escalações desfalques momento`, 10, dias)
-        : Promise.resolve([]),
-      precisaTabela
-        ? searchWeb(`classificação Brasileirão série A ${ano} pontos`, 6, 6, {
-            topico: 'news',
-          })
-        : Promise.resolve([]),
-      precisaTabela
-        ? searchWeb(`tabela classificação Brasileirão série A ${ano}`, 4, dias, {
-            topico: 'general',
-            incluirDominios: ['cbf.com.br'],
-          })
-        : Promise.resolve([]),
-      // O próximo adversário envelhece rápido nas notícias: a agenda é a única
-      // fonte que diz qual é o jogo mais próximo e em que data.
-      precisaTabela
-        ? searchWeb(`Flamengo próximos jogos calendário ${ano}`, 6, dias, {
-            topico: 'general',
-          })
-        : Promise.resolve([]),
-      precisaFicha
-        ? searchWeb(`${queryTitulo} gols autores ficha técnica`, 10, dias)
-        : Promise.resolve([]),
-      precisaFicha
-        ? searchWeb(`${queryTitulo} melhores momentos`, 6, dias)
-        : Promise.resolve([]),
-    ]);
+  const [
+    buscaContexto,
+    buscaTabela,
+    buscaTabelaOficial,
+    buscaAgenda,
+    buscaFicha,
+    buscaLances,
+    buscaCitacoes,
+    buscaEstatisticas,
+  ] = await Promise.all([
+    pauta.formato === 'onde_assistir'
+      ? searchWeb(`${queryTitulo} escalações desfalques momento`, 10, dias)
+      : Promise.resolve([]),
+    precisaTabela
+      ? searchWeb(`classificação Brasileirão série A ${ano} pontos`, 6, 6, {
+          topico: 'news',
+        })
+      : Promise.resolve([]),
+    precisaTabela
+      ? searchWeb(`tabela classificação Brasileirão série A ${ano}`, 4, dias, {
+          topico: 'general',
+          incluirDominios: ['cbf.com.br'],
+        })
+      : Promise.resolve([]),
+    // O próximo adversário envelhece rápido nas notícias: a agenda é a única
+    // fonte que diz qual é o jogo mais próximo e em que data.
+    precisaTabela
+      ? searchWeb(`Flamengo próximos jogos calendário ${ano}`, 6, dias, {
+          topico: 'general',
+        })
+      : Promise.resolve([]),
+    precisaFicha
+      ? searchWeb(`${queryTitulo} gols autores ficha técnica`, 10, dias)
+      : Promise.resolve([]),
+    // Cronologia não é só gol: finalização, defesa, trave e substituição dão
+    // a narrativa que o formato pede e a análise de tabela não traz.
+    precisaFicha
+      ? searchWeb(`${queryTitulo} lances defesas finalizações`, 10, dias)
+      : Promise.resolve([]),
+    // Vozes da partida: coletiva e entrevista pós-jogo rendem a citação direta
+    // que sustenta análise sem inventar intenção.
+    precisaFicha
+      ? searchWeb(`${queryTitulo} coletiva entrevista pós-jogo`, 10, dias)
+      : Promise.resolve([]),
+    precisaFicha
+      ? searchWeb(`${queryTitulo} estatísticas posse de bola finalizações`, 8, dias)
+      : Promise.resolve([]),
+  ]);
 
   // Pauta de número atual (pontos, posição, série) não pode beber em notícia
   // de três semanas: a janela de notícias cai para uma semana e a matéria da
@@ -160,6 +179,8 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // relato com autores e minutos que a análise de tabela omite.
   const relevantesFicha = filtrarRelevantes(buscaFicha, queryTitulo);
   const relevantesLances = filtrarRelevantes(buscaLances, queryTitulo);
+  const relevantesCitacoes = filtrarRelevantes(buscaCitacoes, queryTitulo);
+  const relevantesEstatisticas = filtrarRelevantes(buscaEstatisticas, queryTitulo);
   const descartados =
     buscaTitulo.length + buscaAngulo.length - relevantesTitulo.length - relevantesAngulo.length;
 
@@ -198,10 +219,14 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
       ? [
           ...relevantesFicha.slice(0, 3),
           ...relevantesLances.slice(0, 2),
+          ...relevantesCitacoes.slice(0, 2),
+          ...relevantesEstatisticas.slice(0, 1),
           ...tituloLimpo.slice(0, 2),
           ...relevantesTabela.slice(0, 2),
           ...relevantesFicha.slice(3),
           ...relevantesLances.slice(2),
+          ...relevantesCitacoes.slice(2),
+          ...relevantesEstatisticas.slice(1),
           ...tituloLimpo.slice(2, 4),
           ...relevantesTabela.slice(2),
           ...anguloLimpo,
@@ -227,7 +252,8 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     .slice(0, 10);
 
   const blocos: Bloco[] = [];
-  for (const r of resultados.slice(0, 6)) {
+  const limiteArtigos = pauta.formato === 'pos_jogo' ? 8 : 6;
+  for (const r of resultados.slice(0, limiteArtigos)) {
     // O texto bruto do provedor é o artigo; o fetch é apenas fallback.
     const texto = r.rawContent
       ? limparMarkdown(r.rawContent).slice(0, 12000)
@@ -242,7 +268,14 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     if (blocos.length >= MAX_BLOCOS) break;
   }
 
-  const listaBlocos = blocos.map((b, i) => `[${i}] (${b.titulo}) ${b.frase}`).join('\n');
+  const listaBlocos = blocos
+    .map((b, i) => {
+      const data = b.data ? new Date(b.data) : null;
+      const quando =
+        data && !Number.isNaN(data.getTime()) ? ` · ${data.toISOString().slice(0, 10)}` : '';
+      return `[${i}] (${b.titulo}${quando}) ${b.frase}`;
+    })
+    .join('\n');
 
   // Onde assistir tem 550–650 palavras: com poucos fatos o texto repete
   // data, posição e escalação. Reportagem também precisa de matéria-prima
@@ -250,9 +283,11 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   const limiteFatos =
     pauta.formato === 'onde_assistir'
       ? 12
-      : pauta.formato === 'reportagem' || pauta.formato === 'pos_jogo'
+      : pauta.formato === 'reportagem'
         ? 10
-        : 8;
+        : pauta.formato === 'pos_jogo'
+          ? 12
+          : 8;
 
   const { data, tokens, costUsd, model } = await chatJSON({
     schema: DossieLLMSchema,
@@ -274,12 +309,19 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
             ? [
                 'Esta pauta é de pós-jogo: a ficha da partida é obrigatória, não só a análise.',
                 'Registre em fatos SEPARADOS: o placar final; cada gol com autor e minuto;',
-                'cartões e expulsões; substituições relevantes; e a ficha (estádio, competição,',
-                'arbitragem) quando a fonte trouxer. Não junte dois gols no mesmo fato.',
+                'outros lances decisivos (defesa, trave, finalização, substituição, cartão);',
+                'a ficha (estádio, competição, arbitragem) e os números do jogo',
+                '(público, posse, finalizações) quando a fonte trouxer. Não junte dois gols no mesmo fato.',
                 'Priorize a cobertura publicada depois do jogo (match report). Prévia, palpite,',
                 'prognóstico e odds não servem para resultado, mesmo que citem placar.',
                 'Não troque a narração do jogo por estatísticas de campanha: pontos, saldo e',
                 'probabilidade de título são contexto, não substituem gols e autores.',
+                'Preencha "citacoes" SÓ com fala direta entre aspas, copiada do texto,',
+                'identificando quem falou (ex.: "Fulano, técnico do Flamengo: \'...\'").',
+                'Se não houver fala direta nas frases, deixe "citacoes" vazio: não parafraseie.',
+                'Preencha "dados" com os números do jogo em descricao/valor/fonte',
+                '(ex.: posse de bola | 60% | ge). Não repita em "dados" o que já é fato.',
+                'Preencha "links" com as URLs das fontes que sustentam os fatos.',
                 'Se um dado do jogo não estiver nas frases, não invente: registre a lacuna.',
               ]
             : []),
@@ -388,6 +430,32 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     ? data.contextoHistorico.join(' ')
     : data.contextoHistorico;
 
+  // Citação, dado e link precisam existir no texto lido: o modelo pode
+  // parafrasear ou inventar, e o Jornalista usaria isso como fala de fonte.
+  const textoDosBlocos = normalizarParaBusca(blocos.map((b) => b.frase).join(' '));
+  const urlsDosBlocos = new Set(blocos.map((b) => b.url));
+
+  const citacoes = data.citacoes.filter((citacao) => {
+    const normalizada = normalizarParaBusca(citacao);
+    return normalizada.length >= 20 && textoDosBlocos.includes(normalizada);
+  });
+  const dados = data.dados.filter((dado) => {
+    const normalizado = normalizarParaBusca(dado.valor);
+    return normalizado.length > 0 && textoDosBlocos.includes(normalizado);
+  });
+  const links = data.links.filter((link) => urlsDosBlocos.has(link));
+
+  if (data.citacoes.length !== citacoes.length) {
+    console.log(
+      `[pesquisador2] ${data.citacoes.length - citacoes.length} citação(ões) sem trecho de apoio descartada(s)`,
+    );
+  }
+  if (data.dados.length !== dados.length) {
+    console.log(
+      `[pesquisador2] ${data.dados.length - dados.length} dado(s) sem trecho de apoio descartado(s)`,
+    );
+  }
+
   // Em onde_assistir a transmissão oficial (CBF/clube) vence site secundário.
   let fatosFinais = fatos;
   if (pauta.formato === 'onde_assistir') {
@@ -404,11 +472,11 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   const dossie: Dossie = {
     pautaId: pauta.id,
     fatos: fatosFinais,
-    citacoes: data.citacoes,
-    dados: data.dados,
+    citacoes,
+    dados,
     contextoHistorico: contexto,
     entidades: data.entidades,
-    links: data.links,
+    links,
     contradicoes: data.contradicoes ?? [],
     lacunas: data.lacunas ?? [],
   };
