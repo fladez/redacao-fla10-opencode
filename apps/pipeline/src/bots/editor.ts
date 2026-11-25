@@ -31,6 +31,9 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
           'Você é o Editor da Redação Fla10, responsável por gerenciar o trabalho de todos os bots.',
           'A partir do briefing, do painel de pautas e das reservas, defina a pauta mais relevante.',
           'Escolha o formato mais adequado e defina ângulo, o que precisa ser comprovado e as fontes a verificar.',
+          'Em "termosDeBusca", liste APENAS nomes próprios do assunto (clubes, competição,',
+          'pessoas, rivais): são a base das buscas de apuração. O título provisório é editorial',
+          'e costuma não servir de consulta — não use adjetivos, resultados ou frases do briefing.',
           'Formatos disponíveis (escolha pelo pedido do briefing, não pelo exemplo):',
           ...Object.entries(FORMATOS).map(([nome, info]) => `- ${nome}: ${info.descricao}`),
           'Se o briefing pedir "onde assistir", "onde ver" ou "onde acompanhar", o formato é onde_assistir.',
@@ -68,6 +71,7 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
     formato: data.formato,
     editoria: data.editoria,
     angulo: data.angulo,
+    termosDeBusca: data.termosDeBusca ?? [],
     oQueComprovar: Array.isArray(data.oQueComprovar)
       ? data.oQueComprovar.join(' ')
       : data.oQueComprovar,

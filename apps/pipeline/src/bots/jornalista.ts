@@ -3,6 +3,7 @@ import { loadKnowledgeFile } from '../lib/knowledge';
 import { searchKnowledge } from '../lib/rag';
 import { track } from '../lib/logger';
 import { FORMATOS, exigenciasDoFormato } from '../lib/formatos';
+import { completarFicha } from '../lib/ficha';
 import { contarPalavras, faixaDoDossie, fatosNaoAproveitados, normalizarFormatacao, verificarRepeticoes } from '../lib/checagens';
 import { DraftLLMSchema, ExpansaoSchema } from './schemas';
 import { EXEMPLO_DRAFT } from './exemplos';
@@ -50,6 +51,23 @@ function contarRepeticoes(corpo: string): number {
 }
 
 /**
+ * Trechos literais das fontes que sustentam cada fato. O texto final precisa de
+ * detalhe narrativo (como o lance se deu, quem sofreu a falta), e isso está no
+ * dossiê — mas o Jornalista só recebia a descrição de uma linha por fato.
+ */
+function trechosDeApoio(fatos: Fato[], porFato = 300): string[] {
+  const trechos: string[] = [];
+  for (const fato of fatos) {
+    const literal = fato.fontes
+      .map((f) => (f.quote ?? '').trim())
+      .filter((q) => q.length >= 20)
+      .sort((a, b) => b.length - a.length)[0];
+    if (literal) trechos.push(literal.slice(0, porFato));
+  }
+  return trechos;
+}
+
+/**
  * Jornalista — escreve a matéria com base no dossiê apurado.
  * O estilo e a estrutura seguem o formato escolhido.
  */
@@ -78,7 +96,7 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
         : '')
     : '';
   const secoesSugeridas = faixa
-    ? Math.max(3, Math.min(5, Math.round(faixa.max / 250)))
+    ? Math.max(4, Math.min(6, Math.round(faixa.max / 160)))
     : 0;
 
   const modeloEscrita = process.env.LLM_MODEL_JORNALISTA;
@@ -116,8 +134,14 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'Use todos os fatos confirmados e de contexto disponíveis.',
           metaPalavras,
           metaPalavras
-            ? `Organize em cerca de ${secoesSugeridas} seções; cada uma com 2 a 3 parágrafos.`
+            ? `Organize em cerca de ${secoesSugeridas} seções; cada uma com 2 parágrafos de 80 a 100 palavras.`
             : '',
+          'Todo número do texto (placar, minuto, público, renda, pontos) precisa estar em um dos',
+          'fatos fornecidos. Não transporte números, estatísticas ou falas que apareçam apenas',
+          'nos trechos literais das fontes: os trechos servem para linguagem e cena, não para',
+          'acrescentar dado.',
+          'Não deduza resultados de outros jogos a partir da tabela ("o vice-líder perdeu").',
+          'Só afirme o que está escrito em um dos fatos.',
           'Cada seção acrescenta um eixo novo: não repita a mesma tese com outras palavras.',
           'Quando o assunto for uma conta (pontos, saldo, combinação de resultados), faça o',
           'cálculo uma única vez, na seção própria; as demais seções tratam dos fatos',
@@ -198,6 +222,15 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'Informações atribuídas (identificar como tais):',
           fatosAtribuidos.map((f) => `- ${f.descricao}`).join('\n'),
           '',
+          ...(trechosDeApoio([...fatosConfirmados, ...fatosAtribuidos]).length > 0
+            ? [
+                'Trechos literais das fontes que sustentam os fatos (verificados):',
+                'Use-os para dar o detalhe narrativo — como o lance se deu, quem sofreu a',
+                'falta, o contexto da jogada. Não acrescente fato que não esteja na lista acima.',
+                ...trechosDeApoio([...fatosConfirmados, ...fatosAtribuidos]),
+                '',
+              ]
+            : []),
           ...(dossie.dados.length
             ? [
                 'Dados apurados (use também para preencher a ficha técnica):',
@@ -248,25 +281,39 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
                 'Você é o Jornalista da Redação Fla10.',
                 `O texto tem ${atual} palavras e precisa ter pelo menos ${faixa.min}.`,
                 `Faltam ${faixa.min - atual} palavras.`,
-                'Expanda cada seção com informação que já está nos fatos fornecidos:',
-                'mecanismo, consequência, contexto histórico e comparação.',
-                'Comece pelos fatos que ainda não aparecem no texto: cada um rende uma passagem nova.',
+                `Devolva apenas parágrafos NOVOS, cada um com 70 a 100 palavras, e o número`,
+                `da seção (1 a ${secoes.length}) em que ele entra, no fim da seção.`,
+                'Não reescreva as seções existentes: o texto atual é preservado.',
+                'Formato: {"adicoes": [{"secao": 3, "paragrafo": "texto do parágrafo novo"}]}.',
+                'Cada parágrafo novo precisa trazer um fato que ainda não aparece no texto.',
+                'Comece pelos fatos que ainda não aparecem: cada um rende uma passagem nova.',
+                'Se todos os fatos já aparecem, desenvolva o mecanismo do lance ou a consequência',
+                'competitiva, sem repetir números e sem reafirmar a mesma tese.',
                 'Proibido inventar fatos, números, declarações ou cenas novas.',
                 'Proibido criar citações, comunicados ou falas entre aspas:',
                 'só use citação que já esteja nos fatos fornecidos.',
                 'Proibido repetir frases, números ou a mesma tese com outras palavras.',
                 'Proibido transformar título de reportagem-fonte em frase do texto.',
-                'Se os fatos não sustentarem o tamanho, pare: texto curto é melhor que texto repetido.',
                 'Proibido escrever sobre o dossiê ou sobre informações ausentes:',
                 'narre apenas o que os fatos sustentam.',
-                'Mantenha a formatação e a ordem das seções.',
+                ...(tentativa > 1
+                  ? [
+                      'A tentativa anterior não acrescentou parágrafos suficientes. Desta vez,',
+                      `devolva pelo menos 2 parágrafos, um deles com 90 a 100 palavras, e`,
+                      `garanta que o corpo chegue a ${faixa.min} palavras no total.`,
+                    ]
+                  : []),
               ].join('\n'),
             },
             {
               role: 'user',
               content: [
-                'Seções atuais:',
-                JSON.stringify(secoes, null, 2),
+                'Seções atuais (numere pela ordem):',
+                ...secoes.map(
+                  (secao, indice) =>
+                    `Seção ${indice + 1} — ${secao.subtitulo ?? '(sem subtítulo)'}\n` +
+                    secao.paragrafos.map((p) => `  ${p}`).join('\n'),
+                ),
                 '',
                 ...(naoUsados.length > 0
                   ? [
@@ -277,6 +324,9 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
                   : []),
                 'Fatos disponíveis (use apenas eles):',
                 todosOsFatos.map((f) => `- ${f.descricao}`).join('\n'),
+                '',
+                'Trechos literais das fontes (verificados; use para detalhe, sem fato novo):',
+                ...trechosDeApoio(todosOsFatos).slice(0, 8),
               ].join('\n'),
             },
           ],
@@ -286,9 +336,28 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
         costTotal += expansao.costUsd;
         modeloFinal = expansao.model;
 
-        const expandido = buildHtmlBody(expansao.data.secoes);
+        const novas = secoes.map((secao) => ({
+          ...secao,
+          paragrafos: [...secao.paragrafos],
+        }));
+        for (const adicao of expansao.data.adicoes) {
+          const alvo = novas[Math.min(Math.max(adicao.secao, 1), novas.length) - 1];
+          const paragrafo = adicao.paragrafo.replace(/\s+/g, ' ').trim();
+          if (!alvo || !paragrafo) continue;
+          if (alvo.paragrafos.some((p) => normalizarFato(p) === normalizarFato(paragrafo))) {
+            continue;
+          }
+          alvo.paragrafos.push(paragrafo);
+        }
+
+        const expandido = buildHtmlBody(novas);
         const palavrasExpandido = contarPalavras(expandido);
-        if (palavrasExpandido <= atual) break;
+        if (palavrasExpandido <= atual) {
+          console.log(
+            `[jornalista] expansão ${tentativa} descartada: não acrescentou texto`,
+          );
+          continue;
+        }
 
         // Expandir não pode custar repetição: se o texto novo repete mais que o
         // anterior, a expansão é padding e é descartada.
@@ -297,7 +366,10 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           break;
         }
 
-        secoes = expansao.data.secoes;
+        console.log(
+          `[jornalista] expansão ${tentativa}: ${atual} → ${palavrasExpandido} palavras`,
+        );
+        secoes = novas;
       } catch (err) {
         console.warn(`[jornalista] expansão falhou: ${(err as Error).message.slice(0, 120)}`);
         break;
@@ -305,15 +377,20 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
     }
   }
 
+  const corpoFinal = normalizarFormatacao(buildHtmlBody(secoes));
+  const fichaFinal = ['onde_assistir', 'pre_jogo', 'pos_jogo'].includes(pauta.formato)
+    ? completarFicha(data.fichaTecnica, corpoFinal)
+    : data.fichaTecnica;
+
   const draft: Draft = {
     pautaId: pauta.id,
     formato: pauta.formato,
     titulo: data.titulo,
     subtitulo: data.subtitulo,
-    corpo: normalizarFormatacao(buildHtmlBody(secoes)),
+    corpo: corpoFinal,
     resumoParaIa: data.resumoParaIa,
     seo: data.seo,
-    fichaTecnica: data.fichaTecnica,
+    fichaTecnica: fichaFinal,
     citacoes: dossie.citacoes,
     estilo: pauta.formato,
   };

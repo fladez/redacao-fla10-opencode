@@ -49,6 +49,9 @@ export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
     formato: pautaEditor.formato,
     editoria: data.editoria,
     angulo: data.angulo,
+    // Nomes próprios da pauta do Editor: a busca de apuração não pode trocar o
+    // confronto nem o assunto por outro resultado que apareça na pesquisa.
+    termosDeBusca: pautaEditor.termosDeBusca ?? [],
     oQueComprovar: Array.isArray(data.oQueComprovar)
       ? data.oQueComprovar.join(' ')
       : data.oQueComprovar,

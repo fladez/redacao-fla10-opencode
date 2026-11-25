@@ -1,7 +1,7 @@
 import { chatJSON } from '../lib/llm';
 import { loadKnowledgeFile } from '../lib/knowledge';
 import { track } from '../lib/logger';
-import { verificarQuotes, fonteForaDaJanela, distanciaFonteDias } from '../lib/verificacao';
+import { verificarQuotes, fonteForaDaJanela, distanciaFonteDias, quoteSustentaNumeros } from '../lib/verificacao';
 import { dominioPrimario } from '../lib/search';
 import { normalizarParaBusca } from '../lib/consistencia';
 import { CategorizacaoSchema, DivergenciasSchema } from './schemas';
@@ -158,7 +158,18 @@ export function dataDaAfirmacao(texto: string): string | null {
 
 /** A data afirmada aparece no trecho que sustenta o fato? */
 export function trechoTemData(trechos: string, data: string): boolean {
-  return normalizarParaBusca(trechos).includes(data);
+  const base = normalizarParaBusca(trechos);
+  if (base.includes(data)) return true;
+
+  // O fato escreve "18 de novembro"; a fonte costuma trazer "18/11/2026".
+  // Comparar só o texto literal descartava a data verdadeira.
+  const achado = data.match(/^(\d{1,2}) de ([a-z]+)$/);
+  if (!achado) return false;
+  const mes = NUMERO_DO_MES[achado[2]];
+  if (mes === undefined) return false;
+  const dia = String(Number(achado[1]));
+  const mm = String(mes + 1).padStart(2, '0');
+  return [`${dia} ${mm}`, `${dia} ${mes + 1}`].some((variante) => base.includes(variante));
 }
 
 const FORCA_HIERARQUIA: Record<string, number> = {
@@ -212,6 +223,7 @@ export async function apurar(
 
   const { data, tokens: t1, costUsd: c1, model: m1 } = await chatJSON({
     schema: CategorizacaoSchema,
+    maxTokens: 8000,
     messages: [
       {
         role: 'system',
@@ -238,6 +250,9 @@ export async function apurar(
           'Em pós-jogo, placar, gols e autores só se confirmam com fonte publicada depois do',
           'início da partida.',
           'sustenta: true somente se o trecho comprovar a afirmação; false se não comprovar.',
+          'O trecho precisa conter o dado específico da afirmação (número, autor, time,',
+          'minuto). Cabeçalho, resumo genérico do jogo ou menção às equipes não sustentam',
+          'público, posse, placar, gol ou autoria.',
           'Fato marcado [FORA DA JANELA TEMPORAL] tem fonte antiga demais: no máximo contexto.',
           'Fato que chama alguém de "próximo adversário" só é confirmada se o trecho trouxer',
           'a data desse jogo. Notícia antiga chama de "próximo" o adversário de rodada já',
@@ -277,6 +292,7 @@ export async function apurar(
   });
 
   const impedidos = { previsao: 0, anterior_ao_jogo: 0 };
+  const semNumeros: string[] = [];
 
   const fatos: Fato[] = dossie.fatos.map((original, indice) => {
     // Fonte só é primária em domínio oficial; site de comércio, agregador ou
@@ -298,14 +314,23 @@ export async function apurar(
       referencia,
       contexto,
     );
-    const verificacaoSustenta = verificacao[indice] && impedimento === null;
+    // Quote presente na página não basta: os números da afirmação precisam
+    // estar no trecho escolhido. O modelo às vezes apoia "público de 45 mil"
+    // em um cabeçalho que só diz que houve jogo.
+    const numerosSustentados = quoteSustentaNumeros(
+      originalAjustado.descricao,
+      originalAjustado.fontes.map((fonte) => fonte.quote ?? ''),
+    );
+    if (!numerosSustentados) semNumeros.push(original.descricao);
+    const verificacaoSustenta =
+      verificacao[indice] && impedimento === null && numerosSustentados;
 
     const categorizado = data.fatos.find((f) => f.indice === indice);
     let categoria: Fato['categoria'] = categorizado?.categoria ?? 'nao_confirmada';
     let score: number = categorizado?.score ?? 0;
 
     // Regra dura: o trecho precisa estar na fonte e sustentar a afirmação.
-    const sustentado = categorizado?.sustenta ?? false;
+    const sustentado = (categorizado?.sustenta ?? false) && numerosSustentados;
     if (!sustentado && (categoria === 'confirmada' || categoria === 'atribuida')) {
       categoria = 'nao_confirmada';
       score = Math.min(score, 0.3);
@@ -384,6 +409,15 @@ export async function apurar(
       `[apurador] ${impedidos.anterior_ao_jogo} fato(s) de resultado sem fonte posterior ao jogo`,
     );
   }
+  if (semNumeros.length > 0) {
+    console.log(
+      `[apurador] ${semNumeros.length} fato(s) com número ausente do trecho: ` +
+        semNumeros
+          .slice(0, 3)
+          .map((descricao) => `"${descricao.slice(0, 60)}"`)
+          .join(', '),
+    );
+  }
 
   const omitidos = dossie.fatos.length - data.fatos.length;
   if (omitidos > 0) {
@@ -457,6 +491,7 @@ async function detectarEResolverDivergencias(
   try {
     resposta = await chatJSON({
       schema: DivergenciasSchema,
+      maxTokens: 4000,
       messages: [
         {
           role: 'system',

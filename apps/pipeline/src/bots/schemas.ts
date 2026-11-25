@@ -18,6 +18,7 @@ export const PautaLLMSchema = z.object({
   formato: FormatoMateria,
   editoria: z.string(),
   angulo: z.string(),
+  termosDeBusca: z.array(z.string()).default([]),
   oQueComprovar: StringOrList.optional(),
   fontesAVerificar: z.array(z.string()).default([]),
   prioridade: PrioridadePauta.default('media'),
@@ -107,9 +108,20 @@ export const DraftLLMSchema = z.object({
   secoes: z.array(SecaoSchema),
 });
 
-/** Segunda passada do Jornalista: apenas expandir o corpo até a faixa prevista. */
+/** Segunda passada do Jornalista: apenas acrescentar parágrafos, sem reescrever. */
+// O modelo às vezes devolve só o texto do parágrafo (string), sem o objeto com
+// a seção. Aceitar a forma curta evita perder a expansão inteira.
+const AdicaoExpansaoSchema = z.preprocess(
+  (valor) =>
+    typeof valor === 'string' ? { secao: 999, paragrafo: valor } : valor,
+  z.object({
+    secao: z.coerce.number().int().min(1).catch(999),
+    paragrafo: z.string().min(40),
+  }),
+);
+
 export const ExpansaoSchema = z.object({
-  secoes: z.array(SecaoSchema),
+  adicoes: z.array(AdicaoExpansaoSchema),
 });
 
 // ── Revisão (Revisor) ───────────────────────────────────────

@@ -150,6 +150,23 @@ async function corrigirResiduos(entrada: {
               ? [
                   'Fatos apurados (não contrariar nem acrescentar):',
                   ...entrada.dossie.fatos.map((f) => `- [${f.categoria}] ${f.descricao}`),
+                  ...(entrada.dossie.fatos.some((f) =>
+                    f.fontes.some((x) => (x.quote ?? '').trim().length >= 20),
+                  )
+                    ? [
+                        '',
+                        'Trechos literais das fontes (verificados; use para detalhe, sem fato novo):',
+                        ...entrada.dossie.fatos
+                          .map((f) =>
+                            f.fontes
+                              .map((x) => (x.quote ?? '').trim())
+                              .filter((q) => q.length >= 20)
+                              .sort((a, b) => b.length - a.length)[0],
+                          )
+                          .filter(Boolean)
+                          .slice(0, 8),
+                      ]
+                    : []),
                 ]
               : []),
           ].join('\n'),
@@ -232,9 +249,13 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
           'basta dizer que o jogo ainda será disputado.',
           'Blocos marcados como redundância aparecem literalmente repetidos: reescreva as',
           'ocorrências seguintes com outra formulação ou corte a repetição.',
+          'Cada parágrafo precisa acrescentar um fato novo do dossiê: corte o que apenas',
+          'reformula o que já foi dito, e substitua por um fato que ainda não apareceu.',
           'Se você alterar título, subtítulo ou resumo, devolva os campos titulo, subtitulo e resumoParaIa.',
           'Em "textoRevisado", devolva a matéria COMPLETA, com todas as seções e parágrafos, já corrigida.',
           'Nunca resuma, nunca devolva só um trecho e nunca omita seções.',
+          'A ficha técnica do jogo exige partida, data, estádio e competição (e o placar no',
+          'pós-jogo). Não exija escalações ou substituições que o dossiê não trouxer.',
           'Mantenha a extensão indicada em "Extensão do corpo"; quando o texto estiver inflado por repetição, corte o excesso em vez de preservar o tamanho.',
           'Em "tipo" use apenas: gramatica, ortografia, repeticao, redundancia, formatacao,',
           'consistencia_fato, tom. Para problemas de apuração use consistencia_fato.',
@@ -265,6 +286,21 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
                 ...dossie.fatos.map(
                   (f) => `- [${f.categoria}] ${f.descricao}`,
                 ),
+                ...(dossie.fatos.some((f) => f.fontes.some((x) => (x.quote ?? '').trim().length >= 20))
+                  ? [
+                      '',
+                      'Trechos literais das fontes (verificados; use para detalhe, sem fato novo):',
+                      ...dossie.fatos
+                        .map((f) =>
+                          f.fontes
+                            .map((x) => (x.quote ?? '').trim())
+                            .filter((q) => q.length >= 20)
+                            .sort((a, b) => b.length - a.length)[0],
+                        )
+                        .filter(Boolean)
+                        .slice(0, 10),
+                    ]
+                  : []),
                 '',
               ]
             : []),
@@ -357,13 +393,13 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   const palavrasRevisado = contarPalavras(revisado);
   const repeticaoOriginal = verificarRepeticoes(original).length;
   const repeticaoRevisado = verificarRepeticoes(revisado).length;
-  const acimaDoMinimo = !faixaRevisao || palavrasRevisado >= faixaRevisao.min * 0.9;
+  const acimaDoMinimo = !faixaRevisao || palavrasRevisado >= faixaRevisao.min;
   const corteQueCorrige =
     repeticaoRevisado < repeticaoOriginal &&
     acimaDoMinimo &&
     palavrasRevisado >= palavrasOriginal * 0.5;
 
-  if (!revisado || (palavrasRevisado < palavrasOriginal * 0.7 && !corteQueCorrige)) {
+  if (!revisado || (palavrasRevisado < palavrasOriginal * 0.85 && !corteQueCorrige)) {
     problemasExtras.push({
       tipo: 'formatacao',
       trecho: `${palavrasRevisado} palavras revisadas`,
@@ -492,19 +528,22 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
     });
     if (!correcao) break;
     const palavrasCorrecao = contarPalavras(correcao.corpo);
-    const naoTruncou = palavrasCorrecao >= contarPalavras(original) * 0.7;
-    // Cortar repetição encurta o texto: vale se preserva a maior parte do
-    // material e não cai abaixo do piso do formato.
-    const dentroDaFaixa =
-      palavrasCorrecao >= contarPalavras(original) * 0.6 &&
-      (!faixaRevisao || palavrasCorrecao >= faixaRevisao.min * 0.85);
+    const palavrasAtuais = contarPalavras(revisado);
+    const piso = faixaRevisao?.min ?? 0;
+    // Correção pode crescer um texto que já estava abaixo do piso; o que não
+    // pode é derrubar abaixo do piso um texto que já o cumpria.
+    const respeitaPiso =
+      !faixaRevisao ||
+      palavrasCorrecao >= piso ||
+      (palavrasAtuais < piso && palavrasCorrecao > palavrasAtuais);
+    const naoTruncou = palavrasCorrecao >= palavrasAtuais * 0.8;
     const residuaisCorrigidos = avaliarResiduos(correcao.corpo);
     console.log(
       `[revisor] correção de resíduos: ${residuais.length} → ` +
         `${residuaisCorrigidos.length} em ${palavrasCorrecao} palavras` +
-        `${naoTruncou || dentroDaFaixa ? '' : ' (texto truncado)'}`,
+        `${respeitaPiso && naoTruncou ? '' : ' (texto fora do piso)'}`,
     );
-    if ((naoTruncou || dentroDaFaixa) && residuaisCorrigidos.length < residuais.length) {
+    if (respeitaPiso && naoTruncou && residuaisCorrigidos.length < residuais.length) {
       tokens += correcao.tokens;
       costUsd += correcao.costUsd;
       model = correcao.model;

@@ -30,6 +30,18 @@ function normalizar(texto: string): string {
     .trim();
 }
 
+/** Palavras funcionais que não indicam conteúdo novo em um parágrafo. */
+const STOPWORDS_CONTEUDO = new Set([
+  'que', 'para', 'com', 'como', 'mais', 'muito', 'pelo', 'pela', 'pelos', 'pelas',
+  'nosso', 'nossa', 'entre', 'sobre', 'depois', 'antes', 'ainda', 'tambem', 'entao',
+  'assim', 'isso', 'isto', 'esse', 'essa', 'este', 'esta', 'desse', 'desta', 'disso',
+  'aquilo', 'seu', 'sua', 'seus', 'suas', 'foram', 'seria', 'estava', 'estavam',
+  'sendo', 'porque', 'enquanto', 'durante', 'segundo', 'contra', 'desde', 'apos',
+  'atraves', 'podendo', 'devem', 'podem', 'deve', 'apenas', 'cada', 'todo', 'toda',
+  'todos', 'todas', 'agora', 'hoje', 'ontem', 'sempre', 'nunca', 'mesmo', 'mesma',
+  'outro', 'outra', 'outros', 'outras', 'quais', 'qualquer', 'nenhum', 'nenhuma',
+]);
+
 function contarPalavras(texto: string): number {
   const limpo = textoPlano(texto);
   return limpo ? limpo.split(/\s+/).length : 0;
@@ -132,6 +144,9 @@ export function normalizarFormatacao(corpo: string): string {
     )
     .replace(/<h3[^>]*>([\s\S]*?)<\/h3>\s*<br\s*\/?>\s*<\/h3>/gi, '<h3>$1</h3><br>')
     .replace(/<\/h3>\s*<\/h3>/gi, '</h3>')
+    // Um único <br> depois do subtítulo; o parágrafo que vem depois já fecha
+    // com <br><br>. Sem isso o modelo entrega </h3><br><br> e a checagem reprova.
+    .replace(/(<\/h3>)\s*(?:<br\s*\/?>\s*){2,}/gi, '$1<br>')
     .replace(/(<br\s*\/?>[\s]*){3,}/gi, '<br><br>')
     .replace(/[ \t]+\n/g, '\n')
     .trim();
@@ -246,6 +261,33 @@ export function verificarRepeticoes(corpo: string): Problema[] {
     }
   }
 
+  // Parágrafo sem informação nova: todas as palavras de conteúdo já apareceram
+  // antes e não há número novo. É padding, não análise.
+  const conteudoVisto = new Set<string>();
+  const numerosVistos = new Set<string>();
+  const paragrafosLista = paragrafos(corpo);
+  for (let i = 0; i < paragrafosLista.length; i++) {
+    const puro = normalizar(textoPlano(paragrafosLista[i]));
+    const palavras = puro.split(' ').filter((w) => w.length > 4 && !STOPWORDS_CONTEUDO.has(w));
+    const numeros = (puro.match(/\d[\d.,]*/g) ?? []).map((n) => n.replace(/\D/g, ''));
+
+    if (i > 0 && palavras.length >= 12) {
+      const antigas = palavras.filter((w) => conteudoVisto.has(w)).length;
+      const numerosNovos = numeros.filter((n) => !numerosVistos.has(n)).length;
+      if (antigas / palavras.length >= 0.9 && numerosNovos === 0) {
+        problemas.push({
+          tipo: 'redundancia',
+          trecho: textoPlano(paragrafosLista[i]).slice(0, 90),
+          sugestao:
+            'Parágrafo sem informação nova (repete o que já foi dito e não traz número novo): ' +
+            'cortar ou substituir por um fato do dossiê que ainda não apareceu.',
+        });
+      }
+    }
+    for (const w of palavras) conteudoVisto.add(w);
+    for (const n of numeros) numerosVistos.add(n);
+  }
+
   // Fechamento que repete a abertura.
   const blocos = paragrafos(corpo);
   if (blocos.length >= 4) {
@@ -342,7 +384,7 @@ export function verificarTamanho(
     ? `o dossiê sustenta ${min}–${max} palavras`
     : `previsto ${min}–${max}`;
 
-  if (palavras < min * 0.85) {
+  if (palavras < min) {
     return [
       {
         tipo: 'formatacao',

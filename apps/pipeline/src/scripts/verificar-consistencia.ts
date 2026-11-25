@@ -10,6 +10,7 @@ import {
   citacoesNaoAproveitadas,
   discursoMetaNoTexto,
   fatosNaoAproveitados,
+  normalizarFormatacao,
   verificarFichaTecnica,
   verificarRepeticoes,
   verificarRessalvas,
@@ -30,7 +31,10 @@ import {
   dataNoCaminhoDaUrl,
   dataPublicacaoNoHtml,
   datasCoincidem,
+  nomesProprios,
 } from '../lib/search';
+import { quoteSustentaNumeros } from '../lib/verificacao';
+import { completarFicha, extrairFichaDoCorpo } from '../lib/ficha';
 import { formatoSugeridoPeloBriefing, exigenciasDoFormato } from '../lib/formatos';
 import type { Fato, Fonte } from '@newsroom/types';
 import { momentosDiferentesDoJogo } from '../bots/conferidor';
@@ -566,6 +570,91 @@ console.log('17) Aproveitamento do dossiê e exigências do formato');
 
   ok(exigenciasDoFormato('pos_jogo').length > 0, 'pós-jogo tem exigências estruturais');
   ok(exigenciasDoFormato('reportagem').length === 0, 'reportagem não herda exigências do jogo');
+}
+
+console.log('18) Ficha no corpo, nomes próprios e data numérica');
+{
+  const corpo =
+    '<h3>Ficha técnica</h3><br>Coritiba 0 x 2 Flamengo<br>' +
+    'Competição: Campeonato Brasileiro – 37ª rodada<br>' +
+    'Estádio: Couto Pereira<br>Público: 30.000<br>Árbitro: Fulano de Tal<br>';
+
+  const extraida = extrairFichaDoCorpo(corpo);
+  ok(extraida?.partida === 'Coritiba 0 x 2 Flamengo', 'partida extraída do corpo');
+  ok(extraida?.estadio === 'Couto Pereira', 'estádio extraído do corpo');
+  ok(extraida?.publico === '30.000', 'público extraído do corpo');
+  ok(extraida?.competicao?.includes('Campeonato Brasileiro') === true, 'competição extraída');
+
+  const mesclada = completarFicha({ partida: 'Nome do modelo' }, corpo);
+  ok(mesclada?.partida === 'Nome do modelo', 'campo preenchido pelo modelo vence');
+  ok(mesclada?.arbitragem === 'Fulano de Tal', 'campo vazio é completado pelo corpo');
+  ok(completarFicha(undefined, '<p>sem ficha</p>') === undefined, 'sem ficha no corpo não inventa');
+
+  const prosa =
+    '<h3>Ficha técnica</h3><br>' +
+    'Flamengo 2 x 1 Athletico-PR. Campeonato Brasileiro, 35ª rodada. ' +
+    'Data: 18/11/2026, quarta-feira. Horário: 20h30. ' +
+    'Estádio: Maracanã, Rio de Janeiro (RJ). Público: 68.545 torcedores. ' +
+    'Renda: R$ 6.813.310,00. Arbitragem: Rafael Rodrigo Klein, com auxiliares Fulano e Beltrano.';
+  const deProsa = extrairFichaDoCorpo(prosa);
+  ok(deProsa?.partida === 'Flamengo 2 x 1 Athletico-PR', 'partida extraída de ficha em prosa');
+  ok(deProsa?.competicao === 'Campeonato Brasileiro, 35ª rodada', 'competição extraída da abertura');
+  ok(deProsa?.data === '18/11/2026, quarta-feira', 'data extraída mesmo com vírgula');
+  ok(deProsa?.estadio === 'Maracanã, Rio de Janeiro (RJ)', 'estádio extraído em prosa');
+  ok(deProsa?.renda === 'R$ 6.813.310,00', 'renda preserva os centavos');
+  ok(deProsa?.arbitragem?.includes('Rafael Rodrigo Klein') === true, 'arbitragem extraída em prosa');
+
+  const formatado = normalizarFormatacao(
+    '<h3>Virada</h3><br><br><p>Primeiro parágrafo do texto.</p>',
+  );
+  ok(
+    formatado.startsWith('<h3>Virada</h3><br>Primeiro'),
+    'subtítulo fica com um único <br>',
+  );
+
+  ok(
+    trechoTemData('A partida ocorreu em 18/11/2026 (quarta-feira)', '18 de novembro'),
+    'data numérica sustenta data por extenso',
+  );
+  ok(
+    !trechoTemData('A partida ocorreu em 19/11/2026', '18 de novembro'),
+    'data diferente não sustenta',
+  );
+
+  ok(
+    !quoteSustentaNumeros('O público foi de 45.000 torcedores', [
+      'O Athletico perdeu por 2 a 1 e o atacante reclamou da arbitragem.',
+    ]),
+    'número ausente do trecho não sustenta o fato',
+  );
+  ok(
+    quoteSustentaNumeros('O público foi de 45.000 torcedores', [
+      'Público presente: 45.000 torcedores no Maracanã.',
+    ]),
+    'número presente no trecho sustenta o fato',
+  );
+  ok(
+    quoteSustentaNumeros('O Flamengo abriu cinco pontos de vantagem', [
+      'O time abriu 5 pontos sobre o segundo colocado.',
+    ]),
+    'número por extenso e em dígito são equivalentes',
+  );
+  ok(
+    quoteSustentaNumeros('A partida ocorreu em 18/11/2026', [
+      'A partida foi disputada em 18 de novembro de 2026.',
+    ]),
+    'data em formato diferente não derruba o fato',
+  );
+  ok(
+    quoteSustentaNumeros('O jogo foi realizado no Maracanã', ['Foi no Maracanã.']),
+    'fato sem número não é afetado',
+  );
+
+  const termos = nomesProprios(
+    'Flamengo dá passo decisivo rumo ao título após vitória sobre o Athletico-PR',
+  );
+  ok(termos.includes('Flamengo') && termos.includes('Athletico-PR'), 'nomes próprios preservados');
+  ok(!termos.includes('Análise'), 'palavra editorial não vira termo de busca');
 }
 
 if (falhas > 0) {

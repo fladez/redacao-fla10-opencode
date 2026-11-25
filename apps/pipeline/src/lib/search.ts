@@ -30,6 +30,35 @@ export function extrairPalavrasChave(texto: string, limite = 6): string {
   return [...new Set(palavras)].slice(0, limite).join(' ');
 }
 
+/**
+ * Palavras de abertura de manchete não são termo de busca: poluem a consulta
+ * e derrubam a cobertura do confronto.
+ */
+const PALAVRAS_EDITORIAIS = new Set([
+  'analise', 'analises', 'apos', 'como', 'por', 'sobre', 'titulo', 'vitoria',
+  'derrota', 'volta', 'passo', 'rumo', 'final', 'vez', 'jogo', 'partida',
+  'torcida', 'impacto', 'reta', 'disputa', 'rodada', 'proxima', 'ultima',
+  'hoje', 'agora', 'assim', 'entenda', 'veja', 'saiba', 'entenda', 'desde',
+  'melhores', 'momentos', 'onde', 'quando', 'porque', 'diante', 'contra',
+]);
+
+/**
+ * Nomes próprios de um texto: clubes, competições, pessoas e rivais.
+ * É a base de consulta da apuração, porque o título provisório é editorial
+ * ("Flamengo dá passo decisivo rumo ao título") e não recupera a cobertura do
+ * confronto nem entrevistas.
+ */
+export function nomesProprios(texto: string, limite = 12): string[] {
+  const encontrados = texto.match(/[A-ZÀ-Þ][\wÀ-ÿ-]*/g) ?? [];
+  return [...new Set(
+    encontrados.filter(
+      (t) =>
+        t.length >= 2 &&
+        !PALAVRAS_EDITORIAIS.has(t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()),
+    ),
+  )].slice(0, limite);
+}
+
 export const DOMINIOS_EXCLUIDOS = [
   'wikipedia.org',
   'facebook.com',

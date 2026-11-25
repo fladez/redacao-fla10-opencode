@@ -1,6 +1,6 @@
 import { chatJSON } from '../lib/llm';
 import { loadKnowledgeFile } from '../lib/knowledge';
-import { searchWeb, fetchPage, extrairPalavrasChave, filtrarRelevantes, pareceArtigo, janelaNoticias, dominioPrimario, dataPublicacaoDaPagina, dataNoCaminhoDaUrl, datasCoincidem, type SearchResult } from '../lib/search';
+import { searchWeb, fetchPage, lembrarTexto, extrairPalavrasChave, nomesProprios, filtrarRelevantes, pareceArtigo, janelaNoticias, dominioPrimario, dataPublicacaoDaPagina, dataNoCaminhoDaUrl, datasCoincidem, type SearchResult } from '../lib/search';
 import { dividirFrases, limparMarkdown, quoteUtil, pareceNavegacao, type Bloco } from '../lib/texto';
 import { track } from '../lib/logger';
 import { padroesConfrontoInvertido, resultadoDoConfrontoInvertido } from '../lib/confronto';
@@ -42,6 +42,24 @@ async function dataConfiavel(resultado: SearchResult): Promise<string | undefine
   return pagina;
 }
 
+const ATRIBUICAO =
+  /\b(disse|afirmou|declarou|explicou|avaliou|criticou|completou|destacou|reclamou|rebateu|lamentou|garantiu)\b/i;
+
+/**
+ * Falas diretas que o modelo esquece de listar. Só entra frase com aspas e verbo
+ * de atribuição: sem saber quem falou, a citação não serve ao Jornalista.
+ */
+function citacoesLiterais(blocos: Bloco[]): string[] {
+  const achados: string[] = [];
+  for (const bloco of blocos) {
+    const frase = bloco.frase.trim();
+    if (frase.length < 60 || frase.length > 400) continue;
+    const temAspas = /[“"'][^”"']{25,}[”"']/.test(frase);
+    if (temAspas && ATRIBUICAO.test(frase)) achados.push(frase);
+  }
+  return [...new Set(achados)].slice(0, 6);
+}
+
 /**
  * Pesquisador 2 — pesquisa profunda para a pauta aprovada.
  * As fontes são divididas em frases numeradas; o modelo indica os índices,
@@ -55,8 +73,16 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     loadKnowledgeFile('fontes/criterios-de-confiabilidade.md'),
   ]);
 
-  const queryTitulo = extrairPalavrasChave(pauta.tituloProvisorio) || pauta.tituloProvisorio;
   const queryAngulo = extrairPalavrasChave(pauta.angulo) || pauta.angulo;
+
+  // Base de consulta: os nomes próprios da pauta (clube, adversário,
+  // competição). O título provisório é editorial e, sozinho, não recupera
+  // match report, lances nem entrevistas.
+  const termos =
+    (pauta.termosDeBusca ?? []).map((t) => t.trim()).filter(Boolean).length > 1
+      ? (pauta.termosDeBusca ?? []).map((t) => t.trim()).filter(Boolean)
+      : nomesProprios(`${pauta.tituloProvisorio} ${pauta.angulo}`);
+  const baseConfronto = [...new Set(termos)].slice(0, 2).join(' ');
 
   const dias = janelaParaPauta(pauta);
   const precisaServico = pauta.formato === 'pre_jogo' || pauta.formato === 'onde_assistir';
@@ -110,7 +136,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     buscaEstatisticas,
   ] = await Promise.all([
     pauta.formato === 'onde_assistir'
-      ? searchWeb(`${queryTitulo} escalações desfalques momento`, 10, dias)
+      ? searchWeb(`${baseConfronto} escalações desfalques momento`, 10, dias)
       : Promise.resolve([]),
     precisaTabela
       ? searchWeb(`classificação Brasileirão série A ${ano} pontos`, 6, 6, {
@@ -131,20 +157,22 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
         })
       : Promise.resolve([]),
     precisaFicha
-      ? searchWeb(`${queryTitulo} gols autores ficha técnica`, 10, dias)
+      ? searchWeb(`${baseConfronto} ficha técnica`, 10, dias)
       : Promise.resolve([]),
     // Cronologia não é só gol: finalização, defesa, trave e substituição dão
     // a narrativa que o formato pede e a análise de tabela não traz.
+    // Consultas longas (base + "defesas finalizações") não retornam cobertura:
+    // o provedor precisa do confronto e de um sufixo curto.
     precisaFicha
-      ? searchWeb(`${queryTitulo} lances defesas finalizações`, 10, dias)
+      ? searchWeb(`${baseConfronto} lances`, 10, dias)
       : Promise.resolve([]),
     // Vozes da partida: coletiva e entrevista pós-jogo rendem a citação direta
     // que sustenta análise sem inventar intenção.
     precisaFicha
-      ? searchWeb(`${queryTitulo} coletiva entrevista pós-jogo`, 10, dias)
+      ? searchWeb(`${baseConfronto} entrevista`, 10, dias)
       : Promise.resolve([]),
     precisaFicha
-      ? searchWeb(`${queryTitulo} estatísticas posse de bola finalizações`, 8, dias)
+      ? searchWeb(`${baseConfronto} estatísticas`, 8, dias)
       : Promise.resolve([]),
   ]);
 
@@ -154,12 +182,12 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   const diasNoticia = precisaTabela ? Math.min(dias, 7) : dias;
 
   const [buscaTitulo, buscaAngulo] = await Promise.all([
-    searchWeb(queryTitulo, 15, diasNoticia),
+    searchWeb(baseConfronto, 15, diasNoticia),
     searchWeb(queryAngulo, 15, diasNoticia),
   ]);
 
   const seen = new Set<string>();
-  const relevantesTitulo = filtrarRelevantes(buscaTitulo, queryTitulo);
+  const relevantesTitulo = filtrarRelevantes(buscaTitulo, baseConfronto);
   const relevantesAngulo = filtrarRelevantes(buscaAngulo, queryAngulo);
   // Consultas de serviço já são específicas (e a segunda é restrita ao site do
   // clube): o filtro por termos derrubaria a agenda por ela citar só "Flamengo".
@@ -169,7 +197,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     ...servico.filter((r) => dominioPrimario(r.url)),
     ...servico.filter((r) => !dominioPrimario(r.url)),
   ];
-  const relevantesContexto = filtrarRelevantes(buscaContexto, queryTitulo);
+  const relevantesContexto = filtrarRelevantes(buscaContexto, baseConfronto);
   const relevantesTabela = [
     ...buscaTabela.slice(0, 2),
     ...buscaAgenda.slice(0, 1),
@@ -177,10 +205,18 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   ];
   // A ficha vem de cobertura do jogo; "melhores momentos" costuma trazer o
   // relato com autores e minutos que a análise de tabela omite.
-  const relevantesFicha = filtrarRelevantes(buscaFicha, queryTitulo);
-  const relevantesLances = filtrarRelevantes(buscaLances, queryTitulo);
-  const relevantesCitacoes = filtrarRelevantes(buscaCitacoes, queryTitulo);
-  const relevantesEstatisticas = filtrarRelevantes(buscaEstatisticas, queryTitulo);
+  const relevantesFicha = filtrarRelevantes(buscaFicha, baseConfronto);
+  const relevantesLances = filtrarRelevantes(buscaLances, baseConfronto);
+  const relevantesCitacoes = filtrarRelevantes(buscaCitacoes, baseConfronto);
+  const relevantesEstatisticas = filtrarRelevantes(buscaEstatisticas, baseConfronto);
+  if (precisaFicha) {
+    console.log(
+      `[pesquisador2] base "${baseConfronto}" · buscas: ficha ${relevantesFicha.length}/${buscaFicha.length}, ` +
+        `lances ${relevantesLances.length}/${buscaLances.length}, ` +
+        `vozes ${relevantesCitacoes.length}/${buscaCitacoes.length}, ` +
+        `estatísticas ${relevantesEstatisticas.length}/${buscaEstatisticas.length}`,
+    );
+  }
   const descartados =
     buscaTitulo.length + buscaAngulo.length - relevantesTitulo.length - relevantesAngulo.length;
 
@@ -259,6 +295,10 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
       ? limparMarkdown(r.rawContent).slice(0, 12000)
       : await fetchPage(r.url, 12000);
     if (!texto) continue;
+    // O apurador verifica o quote relendo a URL. Página dinâmica que o fetch
+    // não reproduz derrubaria fatos verdadeiros: o texto lido aqui é a versão
+    // que sustenta o quote e deve ser a mesma usada na verificação.
+    lembrarTexto(r.url, texto);
     const data = await dataConfiavel(r);
     for (const frase of dividirFrases(texto)) {
       if (pareceNavegacao(frase)) continue;
@@ -286,11 +326,12 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
       : pauta.formato === 'reportagem'
         ? 10
         : pauta.formato === 'pos_jogo'
-          ? 12
+          ? 18
           : 8;
 
   const { data, tokens, costUsd, model } = await chatJSON({
     schema: DossieLLMSchema,
+    maxTokens: 8000,
     messages: [
       {
         role: 'system',
@@ -309,9 +350,10 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
             ? [
                 'Esta pauta é de pós-jogo: a ficha da partida é obrigatória, não só a análise.',
                 'Registre em fatos SEPARADOS: o placar final; cada gol com autor e minuto;',
-                'outros lances decisivos (defesa, trave, finalização, substituição, cartão);',
-                'a ficha (estádio, competição, arbitragem) e os números do jogo',
-                '(público, posse, finalizações) quando a fonte trouxer. Não junte dois gols no mesmo fato.',
+                'cada lance decisivo (defesa, trave, finalização, substituição, cartão,',
+                'anulação) que as frases trouxerem; a ficha (estádio, competição, arbitragem)',
+                'e os números do jogo (público, posse, finalizações). Um lance por fato:',
+                'uma cronologia rica é o que sustenta o texto, não só os gols.',
                 'Priorize a cobertura publicada depois do jogo (match report). Prévia, palpite,',
                 'prognóstico e odds não servem para resultado, mesmo que citem placar.',
                 'Não troque a narração do jogo por estatísticas de campanha: pontos, saldo e',
@@ -435,19 +477,26 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   const textoDosBlocos = normalizarParaBusca(blocos.map((b) => b.frase).join(' '));
   const urlsDosBlocos = new Set(blocos.map((b) => b.url));
 
-  const citacoes = data.citacoes.filter((citacao) => {
+  const citacoesDoModelo = data.citacoes.filter((citacao) => {
     const normalizada = normalizarParaBusca(citacao);
     return normalizada.length >= 20 && textoDosBlocos.includes(normalizada);
   });
+  const citacoes = [...new Set([...citacoesDoModelo, ...citacoesLiterais(blocos)])];
   const dados = data.dados.filter((dado) => {
     const normalizado = normalizarParaBusca(dado.valor);
     return normalizado.length > 0 && textoDosBlocos.includes(normalizado);
   });
-  const links = data.links.filter((link) => urlsDosBlocos.has(link));
+  const links = [
+    ...new Set([
+      ...data.links.filter((link) => urlsDosBlocos.has(link)),
+      // O modelo nunca vê as URLs (só títulos); o link útil vem do fato.
+      ...fatos.flatMap((fato) => fato.fontes.map((fonte) => fonte.url)),
+    ]),
+  ].slice(0, 12);
 
-  if (data.citacoes.length !== citacoes.length) {
+  if (data.citacoes.length !== citacoesDoModelo.length) {
     console.log(
-      `[pesquisador2] ${data.citacoes.length - citacoes.length} citação(ões) sem trecho de apoio descartada(s)`,
+      `[pesquisador2] ${data.citacoes.length - citacoesDoModelo.length} citação(ões) sem trecho de apoio descartada(s)`,
     );
   }
   if (data.dados.length !== dados.length) {

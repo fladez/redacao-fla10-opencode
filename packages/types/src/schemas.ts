@@ -111,6 +111,9 @@ export const PautaSchema = z.object({
   formato: FormatoMateria,
   editoria: z.string(),
   angulo: z.string(),
+  // Nomes próprios do assunto (clubes, competição, pessoas): base de busca da
+  // apuração. O título provisório é editorial e costuma não servir de consulta.
+  termosDeBusca: z.array(z.string()).default([]),
   oQueComprovar: z.string().optional(),
   fontesAVerificar: z.array(z.string()).default([]),
   relacaoComPublicadas: z.array(z.string()).default([]),
@@ -159,6 +162,9 @@ export const FichaTecnicaSchema = z.object({
   transmissao: z.string().optional(),
   ingressos: z.string().optional(),
   arbitragem: z.string().optional(),
+  publico: z.string().optional(),
+  renda: z.string().optional(),
+  gols: z.string().optional(),
 });
 
 export const DraftSchema = z.object({

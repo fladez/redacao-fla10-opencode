@@ -7,6 +7,7 @@ export const EXEMPLO_PAUTA = `{
   "editoria": "Futebol",
   "angulo": "Como o Flamengo chega para a sequência de três jogos em casa",
   "oQueComprovar": "Calendário, desfalques e desempenho recente do Flamengo",
+  "termosDeBusca": ["Flamengo", "Athletico-PR", "Campeonato Brasileiro"],
   "fontesAVerificar": ["Site oficial do Flamengo", "Tabela do Brasileirão"],
   "prioridade": "alta"
 }`;

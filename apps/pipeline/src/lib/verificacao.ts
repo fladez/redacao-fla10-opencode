@@ -21,6 +21,70 @@ function normalizar(texto: string): string {
     .trim();
 }
 
+/**
+ * Números escritos por extenso viram dígitos para a checagem de apoio.
+ * "um" fica de fora: quase sempre é artigo, não quantidade.
+ */
+const NUMEROS_EM_PALAVRAS: Record<string, string> = {
+  dois: '2',
+  duas: '2',
+  tres: '3',
+  quatro: '4',
+  cinco: '5',
+  seis: '6',
+  sete: '7',
+  oito: '8',
+  nove: '9',
+  dez: '10',
+  onze: '11',
+  doze: '12',
+  quinze: '15',
+  vinte: '20',
+  trinta: '30',
+  quarenta: '40',
+  cinquenta: '50',
+  sessenta: '60',
+  setenta: '70',
+  oitenta: '80',
+  noventa: '90',
+  cem: '100',
+};
+
+function normalizarNumeros(texto: string): string {
+  return normalizar(texto).replace(
+    /\b(dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|quinze|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem)\b/g,
+    (palavra) => NUMEROS_EM_PALAVRAS[palavra] ?? palavra,
+  );
+}
+
+function numerosDe(texto: string): string[] {
+  // Datas não são quantidade: "18/11/2026" costuma aparecer por extenso no
+  // trecho e não deve derrubar um fato por causa do formato.
+  const semDatas = normalizarNumeros(texto).replace(
+    /\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g,
+    ' ',
+  );
+  return (semDatas.match(/\d[\d.,]*\d|\d/g) ?? [])
+    .map((numero) => numero.replace(/[.,]/g, ''))
+    .filter((numero) => Number(numero) >= 10);
+}
+
+/**
+ * O trecho escolhido sustenta os números da afirmação? Um quote que não traz
+ * "45.000" não prova público de 45 mil — mesmo estando literalmente na página.
+ * O modelo escolhe blocos por proximidade e às vezes cita cabeçalho de notícia
+ * que fala do jogo sem conter o dado.
+ */
+export function quoteSustentaNumeros(descricao: string, quotes: string[]): boolean {
+  const numeros = [...new Set(numerosDe(descricao))];
+  if (numeros.length === 0) return true;
+  const base = normalizarNumeros(quotes.join(' '));
+  const digitos = new Set(
+    (base.match(/\d[\d.,]*\d|\d/g) ?? []).map((numero) => numero.replace(/[.,]/g, '')),
+  );
+  return numeros.every((numero) => digitos.has(numero));
+}
+
 /** Usa um trecho menor para tolerar diferenças de formatação da página. */
 function trechoVerificavel(quote: string): string {
   const n = normalizar(quote);
