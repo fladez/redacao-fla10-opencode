@@ -3,6 +3,8 @@ import { loadKnowledgeFile } from '../lib/knowledge';
 import { searchKnowledge } from '../lib/rag';
 import { contextoMemoria } from '../lib/memoria';
 import { track } from '../lib/logger';
+import { searchWeb, nomesProprios } from '../lib/search';
+import { datasNoTexto } from '../lib/datas';
 import { FORMATOS, formatoSugeridoPeloBriefing } from '../lib/formatos';
 import { PautaLLMSchema } from './schemas';
 import { EXEMPLO_PAUTA } from './exemplos';
@@ -22,6 +24,47 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
     contextoMemoria(12),
   ]);
 
+  // O Editor define o ângulo antes de qualquer apuração. Sem uma olhada na
+  // notícia da semana, ele enquadra o jogo pelo que era verdade na rodada
+  // anterior ("título em jogo") e a pauta inteira nasce desmentida — o
+  // Flamengo já havia sido campeão. A busca é por time ("Coritiba notícias"),
+  // não pelo confronto: a notícia que muda o enquadramento (título conquistado,
+  // permanência garantida) não traz os dois times no título.
+  const termosBriefing = [...new Set(nomesProprios(briefing))];
+  const [noticiasA, noticiasB, noticiasConfronto] = await Promise.all([
+    termosBriefing[0]
+      ? searchWeb(`${termosBriefing[0]} notícias`, 8, 7).catch(() => [])
+      : Promise.resolve([]),
+    termosBriefing[1]
+      ? searchWeb(`${termosBriefing[1]} notícias`, 8, 7).catch(() => [])
+      : Promise.resolve([]),
+    termosBriefing.length >= 2
+      ? searchWeb(`${termosBriefing[0]} x ${termosBriefing[1]} notícias`, 8, 7).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+  const vistos = new Set<string>();
+  const noticiasRecentes = [...noticiasConfronto, ...noticiasA, ...noticiasB].filter((n) => {
+    if (vistos.has(n.url)) return false;
+    vistos.add(n.url);
+    return true;
+  });
+  if (noticiasRecentes.length > 0) {
+    console.log(
+      `[editor] ${noticiasRecentes.length} notícia(s) recente(s) para checar o ângulo: ` +
+        noticiasRecentes
+          .slice(0, 3)
+          .map((n) => n.title)
+          .join(' | '),
+    );
+  }
+  const panorama = noticiasRecentes
+    .slice(0, 10)
+    .map((n) => {
+      const data = n.publishedAt ? ` (${n.publishedAt.slice(0, 10)})` : '';
+      return `- ${n.title}${data} — ${n.url}`;
+    })
+    .join('\n');
+
   const { data, tokens, costUsd, model } = await chatJSON({
     schema: PautaLLMSchema,
     messages: [
@@ -39,6 +82,11 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
           'Se o briefing pedir "onde assistir", "onde ver" ou "onde acompanhar", o formato é onde_assistir.',
           'Se o briefing descrever jogo já disputado ("como foi", placar, gols, virada), o formato é pos_jogo.',
           'pre_jogo é a prévia do jogo (contexto, momento, escalações); onde_assistir é o serviço (canais, horário, local).',
+          'Antes de definir o ângulo, leia as notícias recentes fornecidas. O ângulo não pode',
+          'contradizer o fato mais novo: se o título já foi conquistado, não escreva que o time',
+          '"busca o título" ou que o jogo "pode decidir"; se o rebaixamento ou a vaga já estão',
+          'definidos, não os trate como disputa aberta. Nesse caso, o ângulo da prévia é o que',
+          'ainda está em jogo (recordes, posição final, despedidas, briga na tabela do adversário).',
           'Evite duplicar pautas já publicadas ou reservadas.',
           'Responda em JSON, seguindo exatamente estas chaves e tipos:\n' + EXEMPLO_PAUTA,
         ].join('\n'),
@@ -47,6 +95,9 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
         role: 'user',
         content: [
           `Briefing: ${briefing}`,
+          '',
+          'Notícias recentes sobre o assunto (checar antes de definir o ângulo):',
+          panorama || '(nenhuma notícia recente encontrada)',
           '',
           'Pautas publicadas/reservadas relevantes (para evitar duplicação):',
           painel.length ? painel.join('\n---\n') : '(nenhum registro relevante)',
@@ -72,6 +123,18 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
     editoria: data.editoria,
     angulo: data.angulo,
     termosDeBusca: data.termosDeBusca ?? [],
+    // Data do evento citada no briefing ("29/11", "29 de novembro"): a busca
+    // por "confronto 29/11/2026" recupera a prévia da semana, que a consulta
+    // só com os nomes dos times não distingue do jogo de ida.
+    dataAlvo: (() => {
+      const agora = new Date();
+      const limite = agora.getTime() + 120 * 86_400_000;
+      return datasNoTexto(briefing, agora).find(
+        (d) =>
+          d.getTime() >= new Date(agora.getFullYear(), agora.getMonth(), agora.getDate()).getTime() &&
+          d.getTime() <= limite,
+      );
+    })(),
     oQueComprovar: Array.isArray(data.oQueComprovar)
       ? data.oQueComprovar.join(' ')
       : data.oQueComprovar,

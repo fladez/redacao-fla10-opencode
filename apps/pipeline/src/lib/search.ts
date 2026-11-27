@@ -89,6 +89,16 @@ export const DOMINIOS_EXCLUIDOS = [
   'oddspedia.com',
   'oddsportal.com',
   'fanduel.com',
+  // Portal de prognóstico em inglês: número de campanha e "precisa vencer
+  // para ser campeão" publicado antes do título ser decidido. Não é apuração.
+  'forebet.com',
+  'predictlix.com',
+  // Página de placar/agregador (não é a prévia do veículo): campanha e
+  // desfalque vêm em frases soltas, sem hierarquia para sustentar o fato.
+  'foxsports.com',
+  'foxsports.com.br',
+  'futbol24.com',
+  'kalshi.com',
   'bet365.com',
   'betano.com',
   'betano.bet.br',
@@ -183,6 +193,10 @@ const HOST_COMERCIO = /(^|\.)(shop|store|loja|lojas|marketplace|outlet|bazar)(\.
 const CAMINHO_DE_BASE =
   /\/(sub-?(?:1[5-9]|20|23)|categorias?-de-base|futebol-de-base)\//i;
 
+/** Página de prognóstico não é apuração, mesmo quando traz números. */
+const CAMINHO_PRONOSTICO =
+  /\/(pronosticos?|prognosticos?|previsoes?|palpites?|odds|apostas?|markets?)\//i;
+
 export function pareceArtigo(url: string): boolean {
   try {
     const u = new URL(url);
@@ -194,6 +208,7 @@ export function pareceArtigo(url: string): boolean {
     if (CAMINHO_COMERCIO.test(`${path}/`)) return false;
     if (HOST_COMERCIO.test(host)) return false;
     if (CAMINHO_DE_BASE.test(`${path}/`)) return false;
+    if (CAMINHO_PRONOSTICO.test(`${path}/`)) return false;
     return true;
   } catch {
     return false;

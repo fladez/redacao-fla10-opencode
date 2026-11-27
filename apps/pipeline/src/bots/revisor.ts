@@ -394,16 +394,22 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   const repeticaoOriginal = verificarRepeticoes(original).length;
   const repeticaoRevisado = verificarRepeticoes(revisado).length;
   const acimaDoMinimo = !faixaRevisao || palavrasRevisado >= faixaRevisao.min;
+  // Enxugar é legítimo sempre que o texto revisado ainda cumpre o piso do
+  // formato. A regra antiga (corte só vale se reduzir repetição) barrava uma
+  // revisão de 755 → 604 palavras numa faixa de 600–780 e devolvia o texto
+  // inflado: o corte estava certo, mas não era detectado como "repetição".
   const corteQueCorrige =
-    repeticaoRevisado < repeticaoOriginal &&
     acimaDoMinimo &&
-    palavrasRevisado >= palavrasOriginal * 0.5;
+    palavrasRevisado >= palavrasOriginal * 0.5 &&
+    (repeticaoRevisado < repeticaoOriginal || palavrasRevisado >= palavrasOriginal * 0.8);
 
   if (!revisado || (palavrasRevisado < palavrasOriginal * 0.85 && !corteQueCorrige)) {
     problemasExtras.push({
       tipo: 'formatacao',
       trecho: `${palavrasRevisado} palavras revisadas`,
-      sugestao: 'A revisão reduziu demais o texto: mantido o corpo original normalizado.',
+      sugestao:
+        'NOTA — a revisão reduziu demais o texto: mantido o corpo original, ' +
+        'que passou pela checagem final.',
     });
     revisado = original;
   }
@@ -414,13 +420,10 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   const metaAntes = discursoMetaNoTexto(original);
   const metaDepois = discursoMetaNoTexto(revisado);
   if (metaDepois.length > metaAntes.length) {
-    problemasExtras.push({
-      tipo: 'consistencia_fato',
-      trecho: metaDepois.join('; '),
-      sugestao:
-        'A revisão introduziu comentário sobre o dossiê e as lacunas da apuração: ' +
-        'mantido o corpo original.',
-    });
+    // Só registra a decisão: o texto que chega ao Gate 2 é o original, não a
+    // revisão. Transformar isso em problema criava um `consistencia_fato` sem
+    // trecho no original — e o classificador o mantinha ativo para sempre,
+    // reprovando um pacote que já não tinha o meta-discurso.
     console.log('[revisor] revisão descartada: introduziu meta-discurso');
     revisado = original;
   }
@@ -536,7 +539,11 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
       !faixaRevisao ||
       palavrasCorrecao >= piso ||
       (palavrasAtuais < piso && palavrasCorrecao > palavrasAtuais);
-    const naoTruncou = palavrasCorrecao >= palavrasAtuais * 0.8;
+    const naoTruncou =
+      palavrasCorrecao >= palavrasAtuais * 0.8 ||
+      (!!faixaRevisao &&
+        palavrasCorrecao >= faixaRevisao.min &&
+        palavrasCorrecao >= palavrasAtuais * 0.5);
     const residuaisCorrigidos = avaliarResiduos(correcao.corpo);
     console.log(
       `[revisor] correção de resíduos: ${residuais.length} → ` +
@@ -566,12 +573,22 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   // trecho curto demais para localizar continua valendo, porque não há como
   // provar que saiu.
   const textosFinais = [finalDraft.titulo, finalDraft.subtitulo, revisado];
-  const apontadosValidos = data.problemas.filter(
-    (p) =>
+  const ficha = finalDraft.fichaTecnica;
+  const fichaCompleta =
+    !!ficha &&
+    [ficha.partida, ficha.data, ficha.estadio, ficha.competicao].every(
+      (valor) => typeof valor === 'string' && valor.trim().length > 0,
+    );
+  const apontadosValidos = data.problemas.filter((p) => {
+    // O modelo reclama da ficha "como um todo", sem trecho: quando a ficha
+    // está preenchida, é falso positivo e não pode reprovar a matéria.
+    if (fichaCompleta && /ficha\s+t[eé]cnica/i.test(p.trecho)) return false;
+    return (
       p.tipo === 'consistencia_fato' ||
       normalizarParaBusca(p.trecho).length < 12 ||
-      textosFinais.some((t) => trechoPresente(p.trecho, t)),
-  );
+      textosFinais.some((t) => trechoPresente(p.trecho, t))
+    );
+  });
   // Ficha e cronologia são reavaliadas no texto final: a correção focada pode
   // ter acrescentado os gols, mas não pode preencher a ficha técnica.
   const estruturaisFinais = avaliarResiduos(revisado).filter(semCorrecao);
@@ -622,26 +639,41 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   // aprovar mesmo assim, mas a tela precisa dizer que o texto está reprovado.
   const consistenciaGrave = classificacao.ativos.some((p) => p.tipo === 'consistencia_fato');
   const revisaoDescartada = problemasExtras.some((p) =>
-    p.sugestao.startsWith('A revisão reduziu demais'),
+    p.sugestao.startsWith('NOTA — a revisão reduziu demais'),
   );
+  // O corte descartado é nota de processo, não defeito do pacote final: o
+  // corpo que chega ao Gate 2 voltou ao original e passou pela checagem de
+  // resíduos com piso respeitado. Forçar reprovação aqui derrubava matéria
+  // limpa só porque o modelo tentou encurtar demais antes da correção.
+  const tamanhoFinalInsuficiente =
+    !!faixaRevisao && contarPalavras(revisado) < faixaRevisao.min && revisaoDescartada;
   const fichaAusente = estruturaisFinais.some((p) => p.trecho === 'Ficha técnica ausente');
   const tamanhoForaDaFaixa = residuais.some(
     (p) =>
       p.sugestao.startsWith('Abaixo do previsto') || p.sugestao.startsWith('Acima do previsto'),
   );
+  // Meta-discurso é vício editorial, não detalhe de estilo: o texto fala da
+  // apuração em vez de narrar o fato. Detectado no pacote final, reprova mesmo
+  // que o modelo tenha dado nota alta — o Gate 2 precisa ver o problema.
+  const metaDiscurso = discursoMetaNoTexto(revisado);
 
   if (
     veredito !== 'reprovado' &&
-    (consistenciaGrave || revisaoDescartada || fichaAusente || tamanhoForaDaFaixa)
+    (consistenciaGrave ||
+      tamanhoFinalInsuficiente ||
+      fichaAusente ||
+      tamanhoForaDaFaixa ||
+      metaDiscurso.length > 0)
   ) {
     veredito = 'reprovado';
     console.log(
       '[revisor] veredito forçado para reprovado: ' +
         [
           consistenciaGrave ? 'inconsistência factual' : '',
-          revisaoDescartada ? 'revisão truncada' : '',
+          tamanhoFinalInsuficiente ? 'tamanho final abaixo do piso' : '',
           fichaAusente ? 'ficha técnica ausente' : '',
           tamanhoForaDaFaixa ? 'tamanho fora da faixa' : '',
+          metaDiscurso.length > 0 ? `meta-discurso (${metaDiscurso.join(', ')})` : '',
         ]
           .filter(Boolean)
           .join(', '),

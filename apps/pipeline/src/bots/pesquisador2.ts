@@ -10,7 +10,7 @@ import { EXEMPLO_DOSSIE } from './exemplos';
 import { normalizarParaBusca } from '../lib/consistencia';
 import type { Dossie, Fonte, Fato, Pauta } from '@newsroom/types';
 
-const MAX_BLOCOS = 300;
+const MAX_BLOCOS = 400;
 
 /**
  * Veículos que publicam prévia de jogo com data, escalação e desfalques.
@@ -158,12 +158,42 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     buscaLances,
     buscaCitacoes,
     buscaEstatisticas,
+    buscaArbitragem,
+    buscaCampanhaA,
+    buscaCampanhaB,
+    buscaData,
   ] = await Promise.all([
     pauta.formato === 'onde_assistir' || precisaPrevia
       ? searchWeb(`${baseConfronto} escalações desfalques`, 10, diasPrevia)
       : Promise.resolve([]),
     precisaPrevia
       ? searchWeb(`${baseConfronto} prévia`, 10, diasPrevia)
+      : Promise.resolve([]),
+    // Arbitragem oficial e campanha do adversário são o que falta para a
+    // prévia sair do só "posição na tabela": são fatos datados, com fonte
+    // própria, que sustentam parágrafos sem repetir a mesma tese.
+    precisaPrevia
+      ? searchWeb(`${baseConfronto} arbitragem árbitro`, 8, diasPrevia)
+      : Promise.resolve([]),
+    // Campanha é por time: a consulta com os dois nomes só devolve a página
+    // do confronto, e o filtro que exige os dois termos derruba a notícia do
+    // clube que fala apenas de si.
+    precisaPrevia && termos[0]
+      ? searchWeb(`${termos[0]} últimos jogos`, 6, diasPrevia)
+      : Promise.resolve([]),
+    precisaPrevia && termos[1]
+      ? searchWeb(`${termos[1]} últimos jogos`, 6, diasPrevia)
+      : Promise.resolve([]),
+    // A consulta datada ("confronto 29/11/2026") é a que separa esta prévia
+    // do jogo de ida, publicado meses antes com o mesmo par de times.
+    precisaPrevia && pauta.dataAlvo
+      ? searchWeb(
+          `${baseConfronto} ${String(pauta.dataAlvo.getDate()).padStart(2, '0')}/` +
+            `${String(pauta.dataAlvo.getMonth() + 1).padStart(2, '0')}/` +
+            `${pauta.dataAlvo.getFullYear()}`,
+          10,
+          diasPrevia,
+        )
       : Promise.resolve([]),
     precisaTabela
       ? searchWeb(`classificação Brasileirão série A ${ano} pontos`, 6, 6, {
@@ -237,6 +267,10 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   const relevantesLances = filtrarRelevantes(buscaLances, baseConfronto);
   const relevantesCitacoes = filtrarRelevantes(buscaCitacoes, baseConfronto);
   const relevantesEstatisticas = filtrarRelevantes(buscaEstatisticas, baseConfronto);
+  const relevantesArbitragem = filtrarRelevantes(buscaArbitragem, baseConfronto);
+  const relevantesCampanhaA = filtrarRelevantes(buscaCampanhaA, termos[0] ?? baseConfronto);
+  const relevantesCampanhaB = filtrarRelevantes(buscaCampanhaB, termos[1] ?? baseConfronto);
+  const relevantesData = filtrarRelevantes(buscaData, baseConfronto);
   if (precisaFicha) {
     console.log(
       `[pesquisador2] base "${baseConfronto}" · buscas: ficha ${relevantesFicha.length}/${buscaFicha.length}, ` +
@@ -257,14 +291,36 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     padroesInvertidos.length > 0
       ? lista.filter((r) => !resultadoDoConfrontoInvertido(r.title, r.url, padroesInvertidos))
       : lista;
-  const totalAntes = relevantesServico.length + relevantesTitulo.length + relevantesContexto.length + relevantesPrevia.length + relevantesAngulo.length;
+  const totalAntes =
+    relevantesServico.length +
+    relevantesTitulo.length +
+    relevantesContexto.length +
+    relevantesPrevia.length +
+    relevantesAngulo.length +
+    relevantesArbitragem.length +
+    relevantesCampanhaA.length +
+    relevantesCampanhaB.length +
+    relevantesData.length;
   const servicoLimpo = semJogoDeIda(relevantesServico);
   const tituloLimpo = semJogoDeIda(relevantesTitulo);
   const contextoLimpo = semJogoDeIda(relevantesContexto);
   const previaLimpa = semJogoDeIda(relevantesPrevia);
   const anguloLimpo = semJogoDeIda(relevantesAngulo);
+  const arbitragemLimpa = semJogoDeIda(relevantesArbitragem);
+  const campanhaALimpa = semJogoDeIda(relevantesCampanhaA);
+  const campanhaBLimpa = semJogoDeIda(relevantesCampanhaB);
+  const dataLimpa = semJogoDeIda(relevantesData);
   const removidosIda =
-    totalAntes - (servicoLimpo.length + tituloLimpo.length + contextoLimpo.length + previaLimpa.length + anguloLimpo.length);
+    totalAntes -
+    (servicoLimpo.length +
+      tituloLimpo.length +
+      contextoLimpo.length +
+      previaLimpa.length +
+      anguloLimpo.length +
+      arbitragemLimpa.length +
+      campanhaALimpa.length +
+      campanhaBLimpa.length +
+      dataLimpa.length);
   if (removidosIda > 0) {
     console.log(`[pesquisador2] ${removidosIda} resultado(s) do jogo de ida descartado(s)`);
   }
@@ -308,10 +364,16 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
         : pauta.formato === 'pre_jogo'
           ? [
               ...servicoLimpo.slice(0, 2),
-              ...contextoLimpo.slice(0, 2),
+              ...contextoLimpo.slice(0, 3),
               ...previaLimpa.slice(0, 2),
+              ...arbitragemLimpa.slice(0, 2),
+              ...campanhaALimpa.slice(0, 2),
+              ...campanhaBLimpa.slice(0, 2),
+              ...dataLimpa,
               ...relevantesTabela,
               ...servicoLimpo.slice(2),
+              ...contextoLimpo.slice(3),
+              ...previaLimpa.slice(2),
               ...tituloLimpo,
               ...anguloLimpo,
             ]
@@ -342,7 +404,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     .slice(0, 10);
 
   const blocos: Bloco[] = [];
-  const limiteArtigos = pauta.formato === 'pos_jogo' ? 8 : 6;
+  const limiteArtigos = pauta.formato === 'pos_jogo' ? 8 : precisaPrevia ? 8 : 6;
   const janelaFontes = precisaPrevia ? Math.min(diasPrevia, 10) : dias;
   const limiteFontes = Date.now() - janelaFontes * 86_400_000;
   for (const r of resultados.slice(0, limiteArtigos)) {
@@ -385,7 +447,8 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
 
   // Onde assistir tem 550–650 palavras: com poucos fatos o texto repete
   // data, posição e escalação. Reportagem também precisa de matéria-prima
-  // para sustentar seções sem reafirmar a mesma tese.
+  // para sustentar seções sem reafirmar a mesma tese. Prévia segue o mesmo
+  // raciocínio: 700–850 palavras não se sustentam com oito fatos.
   const limiteFatos =
     pauta.formato === 'onde_assistir'
       ? 12
@@ -393,7 +456,9 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
         ? 10
         : pauta.formato === 'pos_jogo'
           ? 18
-          : 8;
+          : precisaPrevia
+            ? 14
+            : 8;
 
   const { data, tokens, costUsd, model } = await chatJSON({
     schema: DossieLLMSchema,
@@ -405,6 +470,9 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
           'Você é o Pesquisador 2 da Redação Fla10.',
           `Faça uma pesquisa profunda e levante todos os dados relevantes e suficientes (até ${limiteFatos} fatos).`,
           'Cada fato deve indicar os ÍNDICES das frases do texto fornecido que o sustentam.',
+          'Distribua os fatos entre as fontes: no máximo 3 fatos da mesma matéria.',
+          'Página de placar/agregador (FOX Sports, SofaScore) não sustenta campanha nem',
+          'desfalque; use a notícia do clube ou o veículo com autoria.',
           'O trecho de apoio será montado automaticamente a partir dessas frases, verbatim.',
           'Não invente fatos nem índices. Se um índice não sustenta o fato, ele será descartado.',
           'Não afirme qual é o próximo adversário sem a data do jogo na fonte: o calendário',
@@ -473,7 +541,16 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
                       '(CBF/clube) e as demais são descartadas. Não misture transmissão de',
                       'jogos, rodadas ou temporadas diferentes.',
                     ]
-                  : []),
+                  : [
+                      'Em pre_jogo, além do serviço, levante como fatos SEPARADOS:',
+                      'campanha recente das duas equipes (últimos resultados), desfalques',
+                      'confirmados, provável escalação, arbitragem quando oficialmente',
+                      'divulgada e o que a partida vale na competição. A prévia tem',
+                      '700–850 palavras: sem esses fatos o texto repete a mesma tese.',
+                      'Cada fato precisa de frase de apoio própria — não repita o mesmo',
+                      'dado em dois fatos. Desfalque de notícia antiga pode já ter voltado:',
+                      'vale a informação mais recente.',
+                    ]),
               ]
             : []),
           'Exemplo de saída (JSON):\n' + EXEMPLO_DOSSIE,        ].join('\n'),
@@ -524,15 +601,14 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
 
     if (fontes.length === 0) continue;
 
-    // Prévia e serviço: fato de evento (data, horário, local, transmissão,
-    // arbitragem, escalação) precisa vir de página do próprio confronto. Sem
-    // isso, uma rodada antiga que só fala do Flamengo (ou do adversário)
-    // "confirma" transmissão e desfalque de outro jogo. O trecho pode citar só
-    // um time (página de ingresso oficial escreve "Date and time: ..."), por
-    // isso a checagem olha o contexto da fonte: título da matéria e URL.
+    // Prévia e serviço: dado do evento (data, horário, local, transmissão,
+    // arbitragem) precisa vir da página do próprio confronto. Sem isso, uma
+    // rodada antiga que só fala do Flamengo "confirma" o canal do outro jogo.
+    // Escalação e desfalque ficam de fora: a nota do clube sobre seu elenco
+    // cita só um time e ainda assim é a fonte correta para a prévia.
     if (pauta.formato === 'pre_jogo' || pauta.formato === 'onde_assistir') {
       const evento =
-        /\b(data|hor[áa]rio|est[áa]dio|local|transmiss[ãa]o|onde assistir|arbitragem|[áa]rbitro|ingressos|escala[çc][ãa]o|desfalque)\b/i.test(
+        /\b(data|hor[áa]rio|est[áa]dio|local|transmiss[ãa]o|onde assistir|arbitragem|[áa]rbitro|ingressos)\b/i.test(
           f.descricao,
         );
       const times = termos.slice(0, 2).map((termo) => normalizarParaBusca(termo)).filter(Boolean);

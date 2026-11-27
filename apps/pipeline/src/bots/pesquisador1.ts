@@ -13,8 +13,13 @@ import type { Pauta } from '@newsroom/types';
 export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
   const inicio = Date.now();
   const tema = pautaEditor.tituloProvisorio;
+  const consulta =
+    (pautaEditor.termosDeBusca ?? []).filter(Boolean).join(' ') || tema;
 
-  const resultados = await searchWeb(tema, 10);
+  // A consulta usa os nomes próprios do Editor, não o título editorial: o
+  // título ("prévia do confronto no Couto Pereira") recupera página de placar
+  // e ingresso, não a notícia que sustenta o ângulo.
+  const resultados = await searchWeb(`${consulta} notícias`, 10);
   const lista = resultados
     .map((r, i) => `${i + 1}. ${r.title} (${r.source})\n   ${r.snippet}\n   ${r.url}`)
     .join('\n');
@@ -30,6 +35,11 @@ export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
           'O tema recebido é o assunto da pauta: escolha o melhor ângulo DENTRO dele.',
           'Não troque de jogo, de adversário nem de episódio por outro resultado mais recente.',
           `O formato definido pelo Editor é ${pautaEditor.formato}: mantenha esse formato.`,
+          'O ângulo factual é decisão do Editor e está no pedido: NÃO o substitua por uma',
+          'tese genérica de "importância do jogo na reta final". Refine o título provisório',
+          'para que ele diga o fato do ângulo e detalhe oQueComprovar com os dados dos',
+          'resultados. Se os resultados mostrarem que o fato do ângulo mudou, diga isso no',
+          'título e no ângulo — não ignore a notícia mais recente.',
           'Critérios: atualidade, relevância para o torcedor, aprofundamento possível e originalidade.',
           'Responda em JSON com: tituloProvisorio, formato, editoria, angulo, oQueComprovar,',
           'fontesAVerificar e prioridade.\n' +
@@ -37,7 +47,14 @@ export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
           EXEMPLO_PAUTA,
         ].join('\n'),
       },
-      { role: 'user', content: `Tema: ${tema}\n\nResultados:\n${lista}` },
+      {
+        role: 'user',
+        content:
+          `Tema: ${tema}\n` +
+          `Ângulo do Editor: ${pautaEditor.angulo}\n` +
+          `O que comprovar (Editor): ${pautaEditor.oQueComprovar ?? 'não especificado'}\n\n` +
+          `Resultados:\n${lista}`,
+      },
     ],
   });
 
@@ -48,10 +65,14 @@ export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
     // O formato é decisão editorial do Editor: o pesquisador não o troca.
     formato: pautaEditor.formato,
     editoria: data.editoria,
-    angulo: data.angulo,
+    // O ângulo do Editor carrega a checagem de atualidade; o Pesquisador 1
+    // detalha a apuração, mas não troca a tese por uma genérica.
+    angulo: pautaEditor.angulo || data.angulo,
     // Nomes próprios da pauta do Editor: a busca de apuração não pode trocar o
     // confronto nem o assunto por outro resultado que apareça na pesquisa.
     termosDeBusca: pautaEditor.termosDeBusca ?? [],
+    // Data do evento: sustenta a busca datada da prévia e a validade temporal.
+    dataAlvo: pautaEditor.dataAlvo,
     oQueComprovar: Array.isArray(data.oQueComprovar)
       ? data.oQueComprovar.join(' ')
       : data.oQueComprovar,

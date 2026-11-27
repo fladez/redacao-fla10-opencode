@@ -535,6 +535,23 @@ const EXPRESSOES_META_FORTES = [
   'o ponto confirmado',
   'caracteristicas que nao estao estabelecidas',
   'fatores verificaveis',
+  // Frases de preenchimento: falam do que o jogo não decide em vez de narrar.
+  'sem tratar',
+  'sem que seja necessario',
+  'sera definido em campo',
+  'nao determina o que',
+  'a forma como cada equipe',
+  'conhecida com a bola rolando',
+  'sem necessidade de',
+  'nao autorizam',
+  'sem atribuir ao',
+  'nao deve ser confundido',
+  'sem alterar o dado',
+  'compõem o quadro',
+  'sem que isso determine',
+  'sem que o jogo dependa',
+  'nao se confunde',
+  'o dado nao substitui',
 ];
 
 const EXPRESSOES_META_FRACAS = ['nao informa', 'nao especifica'];

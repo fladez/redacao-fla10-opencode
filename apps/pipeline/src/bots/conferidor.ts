@@ -12,24 +12,14 @@ const LIMIAR_DUPLICADO = 0.72;
 /** Zona cinzenta: o modelo decide com o score em mãos. */
 const LIMIAR_SUSPEITA = 0.35;
 
-/** Formatos publicados antes da bola rolar: não competem com o pós-jogo. */
-const FORMATOS_ANTES_DO_JOGO = new Set(['pre_jogo', 'onde_assistir']);
-
 /**
- * Pré-jogo/onde assistir e pós-jogo do mesmo confronto são matérias distintas:
- * o primeiro é serviço e contexto; o segundo, resultado e consequência. Título
- * parecido não pode transformar um no duplicado do outro.
- *
- * Antes da bola rolar, o serviço (`onde_assistir`) e a prévia (`pre_jogo`)
- * também são produtos diferentes — um diz onde ver, o outro explica o cenário,
- * os desfalques e o que o jogo vale. O manual do formato manda não repetir o
- * serviço na prévia, mas não proíbe as duas peças de existirem.
+ * Produtos diferentes não são duplicados um do outro. Prévia, serviço e
+ * pós-jogo do mesmo confronto são peças complementares; reportagem e análise
+ * também. Só duas peças do MESMO formato competem pela mesma vaga — foi assim
+ * que uma reportagem de 16/11 chegou a bloquear a prévia do Coritiba.
  */
 export function momentosDiferentesDoJogo(a: string, b: string): boolean {
-  const antes = FORMATOS_ANTES_DO_JOGO;
-  const par = new Set([a, b]);
-  if (par.has('pre_jogo') && par.has('onde_assistir')) return true;
-  return (antes.has(a) && b === 'pos_jogo') || (a === 'pos_jogo' && antes.has(b));
+  return a !== b;
 }
 
 /**

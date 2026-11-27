@@ -182,6 +182,11 @@ ok(
   'detecta frase que explica o que o texto não faz com a apuração',
 );
 ok(
+  discursoMetaNoTexto('<p>O resultado será definido em campo, sem que seja necessário antecipar.</p>')
+    .length > 0,
+  'detecta frase de preenchimento sobre o que o jogo não decide',
+);
+ok(
   discursoMetaNoTexto('<p>O Flamengo lidera o Brasileirão com 76 pontos.</p>').length === 0,
   'texto factual não é meta-discurso',
 );
@@ -433,8 +438,8 @@ ok(
   'duas matérias de pós-jogo continuam comparáveis',
 );
 ok(
-  !momentosDiferentesDoJogo('reportagem', 'pre_jogo'),
-  'reportagem e pré-jogo continuam comparáveis',
+  momentosDiferentesDoJogo('reportagem', 'pre_jogo'),
+  'reportagem e pré-jogo são produtos distintos',
 );
 ok(
   momentosDiferentesDoJogo('pre_jogo', 'onde_assistir'),
@@ -682,8 +687,8 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
     .map(([formato]) => formato);
   ok(semExtensao.length === 0, `todo formato de texto tem extensão (sem: ${semExtensao.join(', ') || 'nenhum'})`);
   ok(
-    faixaPalavras(FORMATOS.pre_jogo.extensao)?.min === 700,
-    'pré-jogo cobra pelo menos 700 palavras',
+    faixaPalavras(FORMATOS.pre_jogo.extensao)?.min === 600,
+    'pré-jogo cobra pelo menos 600 palavras (700 exigia enchimento)',
   );
 
   // Página de jogo do sub-17 não é o profissional, ainda que o título diga
@@ -697,6 +702,10 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
   ok(
     pareceArtigo('https://ge.globo.com/pr/futebol/brasileirao-serie-a/jogo/29-11-2026/coritiba-flamengo.ghtml'),
     'página do jogo profissional continua aceita',
+  );
+  ok(
+    !pareceArtigo('https://futbol24.com/es/pronosticos-deportivos/previa/coritiba-flamengo'),
+    'página de prognóstico não vira fonte',
   );
 
   // Data de agenda no passado desmente o fato: "o jogo será em 30 de maio"

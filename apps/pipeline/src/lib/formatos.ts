@@ -40,7 +40,9 @@ export const FORMATOS: Record<FormatoMateria, FormatoInfo> = {
   pre_jogo: {
     arquivo: 'formatos/pre-jogo.md',
     descricao: 'Preparação e contexto antes do evento.',
-    extensao: '700–850 palavras',
+    // 700 palavras exigiam enchimento em jogo sem pauta própria (campeão já
+    // definido, adversário sem briga): abaixo disso a prévia é honesta.
+    extensao: '600–780 palavras',
     estrutura: [
       'título e subtítulo',
       'abertura com contexto e momento das equipes',
