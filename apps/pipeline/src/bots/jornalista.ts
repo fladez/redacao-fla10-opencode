@@ -265,6 +265,17 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
       ]);
       const todosOsFatos = [...fatosConfirmados, ...fatosAtribuidos];
 
+      // Sem fato novo, crescer é encher: o modelo desdobrar a mesma tese é
+      // exatamente o vício de dossiê magro. O texto fica no que a apuração
+      // sustenta e a faixa limitada do Revisor diz o porquê.
+      if (naoUsados.length === 0) {
+        console.log(
+          `[jornalista] texto curto (${atual} palavras) sem fato novo para usar: ` +
+            `mantido no limite do dossiê (mínimo ${faixa.min})`,
+        );
+        break;
+      }
+
       console.log(
         `[jornalista] texto curto (${atual} palavras): expansão ${tentativa} para ${faixa.min}+` +
           (naoUsados.length > 0 ? ` · ${naoUsados.length} fato(s) ainda não usados` : ''),

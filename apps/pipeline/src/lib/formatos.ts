@@ -40,6 +40,7 @@ export const FORMATOS: Record<FormatoMateria, FormatoInfo> = {
   pre_jogo: {
     arquivo: 'formatos/pre-jogo.md',
     descricao: 'Preparação e contexto antes do evento.',
+    extensao: '700–850 palavras',
     estrutura: [
       'título e subtítulo',
       'abertura com contexto e momento das equipes',
@@ -51,6 +52,7 @@ export const FORMATOS: Record<FormatoMateria, FormatoInfo> = {
   raio_x_tatico: {
     arquivo: 'formatos/raio-x-tatico.md',
     descricao: 'Análise tática aprofundada: estruturas, mecanismos, ajustes e funções.',
+    extensao: '900–1.200 palavras',
     estrutura: [
       'título e subtítulo',
       'abertura com a leitura central',
@@ -64,11 +66,13 @@ export const FORMATOS: Record<FormatoMateria, FormatoInfo> = {
   analise_elenco_mercado: {
     arquivo: 'formatos/analise-de-elenco-e-mercado.md',
     descricao: 'Implicações para hierarquia, disponibilidade, escolhas e mercado.',
+    extensao: '700–900 palavras',
     estrutura: ['título e subtítulo', 'abertura com a questão', 'contexto do elenco', 'cenário e projeção'],
   },
   analise_treinador: {
     arquivo: 'formatos/analise-de-treinador-e-gestao-de-jogo.md',
     descricao: 'Análise de escolhas técnicas, gestão de jogo e responsabilidades.',
+    extensao: '700–900 palavras',
     estrutura: ['título e subtítulo', 'abertura com a tese', 'evidências observáveis', 'interpretação e projeção'],
   },
   reportagem: {
@@ -80,17 +84,19 @@ export const FORMATOS: Record<FormatoMateria, FormatoInfo> = {
   flamengo_na_historia: {
     arquivo: 'formatos/flamengo-na-historia.md',
     descricao: 'Matéria histórica com documentação e contexto.',
+    extensao: '900–1.200 palavras',
     estrutura: ['título e subtítulo', 'abertura com o marco histórico', 'contexto da época', 'fatos e documentos', 'legado'],
   },
   depois_do_apito: {
     arquivo: 'formatos/depois-do-apito.md',
     descricao: 'Crônica pós-jogo assinada pela persona Miguel Sampaio.',
-    extensao: 'texto corrido, sem subtítulos internos',
+    extensao: '800–1.000 palavras, texto corrido sem subtítulos internos',
     estrutura: ['título', 'abertura com uma imagem ou contradição', 'interpretação autoral', 'memória e cultura', 'fechamento com ideia conclusiva'],
   },
   voz_do_torcedor: {
     arquivo: 'formatos/voz-do-torcedor.md',
     descricao: 'Texto do torcedor, coloquial, distinguindo opinião de fato.',
+    extensao: '600–800 palavras',
     estrutura: ['título', 'abertura', 'opinião e argumentos', 'fechamento'],
   },
   galeria_de_arte: {
@@ -107,11 +113,13 @@ export const FORMATOS: Record<FormatoMateria, FormatoInfo> = {
   cronica: {
     arquivo: 'formatos/depois-do-apito.md',
     descricao: 'Crônica interpretativa com voz autoral.',
+    extensao: '800–1.000 palavras',
     estrutura: ['título', 'abertura', 'interpretação', 'fechamento'],
   },
   opiniao: {
     arquivo: 'formatos/voz-do-torcedor.md',
     descricao: 'Artigo de opinião, com argumentação explícita.',
+    extensao: '600–800 palavras',
     estrutura: ['título', 'tese', 'argumentos', 'conclusão'],
   },
 };

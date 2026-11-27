@@ -322,7 +322,7 @@ export function faixaPalavras(extensao?: string): { min: number; max: number } |
 }
 
 /** Quanto um fato, uma citação ou um dado rendem de texto sem repetição. */
-const PALAVRAS_POR_FATO = 140;
+const PALAVRAS_POR_FATO = 110;
 const PALAVRAS_POR_CITACAO = 45;
 const PALAVRAS_POR_DADO = 35;
 const PALAVRAS_MINIMAS = 250;
@@ -526,6 +526,15 @@ const EXPRESSOES_META_FORTES = [
   'nao e necessario atribuir',
   'nao pode ser tratado como',
   'nao pode ser tratada como',
+  // Frase que explica ao leitor o que o texto NÃO faz com a apuração: é
+  // comentário editorial sobre o próprio material, não fato de jogo.
+  'nao depende de atribuir',
+  'nao exige que',
+  'sem exigir que',
+  'sem antecipar',
+  'o ponto confirmado',
+  'caracteristicas que nao estao estabelecidas',
+  'fatores verificaveis',
 ];
 
 const EXPRESSOES_META_FRACAS = ['nao informa', 'nao especifica'];

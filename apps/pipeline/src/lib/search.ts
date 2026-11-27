@@ -83,6 +83,31 @@ export const DOMINIOS_EXCLUIDOS = [
   'ebay.com',
   'americanas.com.br',
   'magazineluiza.com.br',
+  // Casa de aposta, odds e comparador de prognóstico: publicam número de
+  // tabela sem apuração jornalística e já trouxeram pontuação divergente.
+  'wincomparator.com',
+  'oddspedia.com',
+  'oddsportal.com',
+  'fanduel.com',
+  'bet365.com',
+  'betano.com',
+  'betano.bet.br',
+  'sportingbet.com',
+  'betfair.com',
+  'superbet.com',
+  'superbet.bet.br',
+  'estrelabet.com',
+  '1xbet.com',
+  'pinnacle.com',
+  // Simulador de escalação e agregador de placar: serviço automático, sem texto.
+  'mylineups.app',
+  'flashscore.com',
+  'flashscore.com.br',
+  'sofascore.com',
+  'ogol.com.br',
+  // Sites de placar/boato de baixa apuração citados na operação.
+  'golmob.com',
+  'sofutebol.com.br',
 ];
 
 /** Domínios oficiais que podem sustentar uma fonte primária. */
@@ -151,6 +176,13 @@ const CAMINHO_COMERCIO =
 /** Rótulos de host típicos de comércio. */
 const HOST_COMERCIO = /(^|\.)(shop|store|loja|lojas|marketplace|outlet|bazar)(\.|$)/i;
 
+/**
+ * Categoria de base: a página sub-17/sub-20 de Flamengo x Coritiba não é o
+ * jogo profissional. O caminho é o único sinal disponível na URL.
+ */
+const CAMINHO_DE_BASE =
+  /\/(sub-?(?:1[5-9]|20|23)|categorias?-de-base|futebol-de-base)\//i;
+
 export function pareceArtigo(url: string): boolean {
   try {
     const u = new URL(url);
@@ -161,6 +193,7 @@ export function pareceArtigo(url: string): boolean {
     if (DOMINIOS_EXCLUIDOS.some((d) => host === d || host.endsWith(`.${d}`))) return false;
     if (CAMINHO_COMERCIO.test(`${path}/`)) return false;
     if (HOST_COMERCIO.test(host)) return false;
+    if (CAMINHO_DE_BASE.test(`${path}/`)) return false;
     return true;
   } catch {
     return false;

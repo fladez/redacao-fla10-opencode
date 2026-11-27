@@ -156,6 +156,21 @@ export function dataDaAfirmacao(texto: string): string | null {
   return achado ? `${Number(achado[1])} de ${achado[2]}` : null;
 }
 
+/**
+ * A data afirmada já passou? Em pauta de pré-jogo, "o jogo será em 30 de maio"
+ * lido em novembro é a página do jogo de ida: a data desmente o próprio fato.
+ * Um dia de folga cobre jogo à noite e apuração de madrugada.
+ */
+export function dataAfirmadaNoPassado(descricao: string, referencia: Date): boolean {
+  const data = dataDaAfirmacao(descricao);
+  if (!data) return false;
+  const [dia, , mes] = data.split(' ');
+  const numeroMes = NUMERO_DO_MES[mes];
+  if (numeroMes === undefined) return false;
+  const quando = new Date(Date.UTC(referencia.getUTCFullYear(), numeroMes, Number(dia)));
+  return quando.getTime() < referencia.getTime() - 86_400_000;
+}
+
 /** A data afirmada aparece no trecho que sustenta o fato? */
 export function trechoTemData(trechos: string, data: string): boolean {
   const base = normalizarParaBusca(trechos);
@@ -293,6 +308,9 @@ export async function apurar(
 
   const impedidos = { previsao: 0, anterior_ao_jogo: 0 };
   const semNumeros: string[] = [];
+  const eventosPassados: string[] = [];
+  const ehPreJogo =
+    contexto.formato === 'pre_jogo' || contexto.formato === 'onde_assistir';
 
   const fatos: Fato[] = dossie.fatos.map((original, indice) => {
     // Fonte só é primária em domínio oficial; site de comércio, agregador ou
@@ -369,6 +387,16 @@ export async function apurar(
       }
     }
 
+    // Agenda de jogo já disputado: em pré-jogo, "o jogo será em 30 de maio"
+    // lido em novembro é a página do jogo de ida, não deste evento.
+    if (ehPreJogo && dataAfirmadaNoPassado(original.descricao, referencia)) {
+      if (categoria === 'confirmada' || categoria === 'atribuida') {
+        categoria = 'nao_confirmada';
+        score = Math.min(score, 0.2);
+      }
+      eventosPassados.push(original.descricao);
+    }
+
     // Número que muda a cada rodada (série, aproveitamento) envelhece em dias:
     // o ranking do ge publicou "12 jogos" em 26/10 e a contagem já era outra.
     const diasFonte = distanciaFonteDias(originalAjustado, referencia);
@@ -409,6 +437,15 @@ export async function apurar(
       `[apurador] ${impedidos.anterior_ao_jogo} fato(s) de resultado sem fonte posterior ao jogo`,
     );
   }
+  if (eventosPassados.length > 0) {
+    console.log(
+      `[apurador] ${eventosPassados.length} fato(s) de agenda com data no passado: ` +
+        eventosPassados
+          .slice(0, 3)
+          .map((descricao) => `"${descricao.slice(0, 60)}"`)
+          .join(', '),
+    );
+  }
   if (semNumeros.length > 0) {
     console.log(
       `[apurador] ${semNumeros.length} fato(s) com número ausente do trecho: ` +
@@ -429,9 +466,11 @@ export async function apurar(
 
   // Calendário não se prova por notícia: a matéria de dias atrás chama de
   // "próximo" o jogo da rodada passada e, fundida com a agenda, produz
-  // adversário/data trocados. O fato é dispensável em qualquer formato — nos
-  // de serviço, o jogo está na pauta e na agenda oficial.
-  const semProximo = fatos.filter((f) => !ehFatoDeProximoJogo(f.descricao));
+  // adversário/data trocados. A exceção é o fato com data absoluta ("29 de
+  // novembro"), que o trecho precisa conter — aí o calendário é verificável.
+  const semProximo = fatos.filter(
+    (f) => !ehFatoDeProximoJogo(f.descricao) || dataDaAfirmacao(f.descricao) !== null,
+  );
   if (semProximo.length < fatos.length) {
     console.log(
       `[apurador] ${fatos.length - semProximo.length} fato(s) de "próximo jogo" descartado(s)`,

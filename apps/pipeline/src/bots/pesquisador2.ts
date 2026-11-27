@@ -12,6 +12,23 @@ import type { Dossie, Fonte, Fato, Pauta } from '@newsroom/types';
 
 const MAX_BLOCOS = 300;
 
+/**
+ * Veículos que publicam prévia de jogo com data, escalação e desfalques.
+ * A busca aberta por "prévia" devolve pouco; restringir a estes domínios
+ * recupera a página de serviço do confronto.
+ */
+const VEICULOS_ESPORTIVOS = [
+  'ge.globo.com',
+  'espn.com.br',
+  'lance.com.br',
+  'uol.com.br',
+  'gazetaesportiva.com',
+  'trivela.com.br',
+  'flapress.com.br',
+  'terfaro.com',
+  'rodadadofut.com.br',
+];
+
 /** Formatos com recorte histórico aceitam fontes mais antigas que a janela padrão. */
 const FORMATOS_HISTORICOS = new Set(['flamengo_na_historia', 'cronica', 'opiniao']);
 
@@ -86,31 +103,37 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
 
   const dias = janelaParaPauta(pauta);
   const precisaServico = pauta.formato === 'pre_jogo' || pauta.formato === 'onde_assistir';
+  // Prévia precisa de escalações e desfalques; não de cobertura de jogo.
+  const precisaPrevia = pauta.formato === 'pre_jogo';
+  // Prévia de jogo não bebe em notícia de três semanas: transmissão, desfalque
+  // e escalação mudam na semana da partida.
+  const diasPrevia = precisaPrevia ? Math.min(dias, 7) : dias;
   // Pós-jogo sem a ficha da partida vira análise de tabela: busca própria por
   // gols, autores e dados do jogo, publicados depois da bola rolar.
   const precisaFicha = pauta.formato === 'pos_jogo';
 
   // Agenda oficial e transmissão raramente aparecem na busca por notícias:
   // são páginas de serviço, atualizadas fora do ciclo de publicação.
+  // A consulta usa o confronto curto: o título editorial ("...: Um confronto
+  // decisivo na reta final") não recupera a página de jogo nem a prévia.
   const ano = (pauta.dataAlvo ?? new Date()).getFullYear();
   const buscaServico = precisaServico
     ? await Promise.all([
         // A página de jogo da CBF (data, local e transmissão oficiais) só
         // aparece com o confronto e o ano na consulta.
-        searchWeb(`${pauta.tituloProvisorio} ${ano}`, 8, dias, {
+        searchWeb(`${baseConfronto} ${ano}`, 8, dias, {
           topico: 'general',
           incluirDominios: ['cbf.com.br'],
         }),
-        searchWeb(`${pauta.tituloProvisorio} horário onde assistir`, 10, dias, {
+        searchWeb(`${baseConfronto} horário onde assistir`, 10, dias, {
           topico: 'general',
         }),
-        searchWeb(`Flamengo ${pauta.tituloProvisorio} data local transmissão`, 10, dias, {
+        searchWeb(`${baseConfronto} data local transmissão`, 10, dias, {
           topico: 'general',
           incluirDominios: ['flamengo.com.br'],
         }),
-        searchWeb(`${pauta.tituloProvisorio} transmissão TV canal`, 10, dias, {
-          topico: 'general',
-          incluirDominios: ['ge.globo.com', 'espn.com.br', 'lance.com.br', 'uol.com.br'],
+        searchWeb(`${baseConfronto} transmissão TV canal`, 10, diasPrevia, {
+          incluirDominios: VEICULOS_ESPORTIVOS,
         }),
       ])
     : [];
@@ -127,6 +150,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
 
   const [
     buscaContexto,
+    buscaPrevia,
     buscaTabela,
     buscaTabelaOficial,
     buscaAgenda,
@@ -135,8 +159,11 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     buscaCitacoes,
     buscaEstatisticas,
   ] = await Promise.all([
-    pauta.formato === 'onde_assistir'
-      ? searchWeb(`${baseConfronto} escalações desfalques momento`, 10, dias)
+    pauta.formato === 'onde_assistir' || precisaPrevia
+      ? searchWeb(`${baseConfronto} escalações desfalques`, 10, diasPrevia)
+      : Promise.resolve([]),
+    precisaPrevia
+      ? searchWeb(`${baseConfronto} prévia`, 10, diasPrevia)
       : Promise.resolve([]),
     precisaTabela
       ? searchWeb(`classificação Brasileirão série A ${ano} pontos`, 6, 6, {
@@ -198,6 +225,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     ...servico.filter((r) => !dominioPrimario(r.url)),
   ];
   const relevantesContexto = filtrarRelevantes(buscaContexto, baseConfronto);
+  const relevantesPrevia = filtrarRelevantes(buscaPrevia, baseConfronto);
   const relevantesTabela = [
     ...buscaTabela.slice(0, 2),
     ...buscaAgenda.slice(0, 1),
@@ -229,13 +257,14 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     padroesInvertidos.length > 0
       ? lista.filter((r) => !resultadoDoConfrontoInvertido(r.title, r.url, padroesInvertidos))
       : lista;
-  const totalAntes = relevantesServico.length + relevantesTitulo.length + relevantesContexto.length + relevantesAngulo.length;
+  const totalAntes = relevantesServico.length + relevantesTitulo.length + relevantesContexto.length + relevantesPrevia.length + relevantesAngulo.length;
   const servicoLimpo = semJogoDeIda(relevantesServico);
   const tituloLimpo = semJogoDeIda(relevantesTitulo);
   const contextoLimpo = semJogoDeIda(relevantesContexto);
+  const previaLimpa = semJogoDeIda(relevantesPrevia);
   const anguloLimpo = semJogoDeIda(relevantesAngulo);
   const removidosIda =
-    totalAntes - (servicoLimpo.length + tituloLimpo.length + contextoLimpo.length + anguloLimpo.length);
+    totalAntes - (servicoLimpo.length + tituloLimpo.length + contextoLimpo.length + previaLimpa.length + anguloLimpo.length);
   if (removidosIda > 0) {
     console.log(`[pesquisador2] ${removidosIda} resultado(s) do jogo de ida descartado(s)`);
   }
@@ -276,30 +305,67 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
             ...tituloLimpo,
             ...anguloLimpo,
           ]
-        : [
-            ...tituloLimpo.slice(0, 2),
-            ...relevantesTabela.slice(0, 2),
-            ...tituloLimpo.slice(2, 4),
-            ...relevantesTabela.slice(2),
-            ...anguloLimpo,
-          ]
+        : pauta.formato === 'pre_jogo'
+          ? [
+              ...servicoLimpo.slice(0, 2),
+              ...contextoLimpo.slice(0, 2),
+              ...previaLimpa.slice(0, 2),
+              ...relevantesTabela,
+              ...servicoLimpo.slice(2),
+              ...tituloLimpo,
+              ...anguloLimpo,
+            ]
+          : [
+              ...tituloLimpo.slice(0, 2),
+              ...relevantesTabela.slice(0, 2),
+              ...tituloLimpo.slice(2, 4),
+              ...relevantesTabela.slice(2),
+              ...anguloLimpo,
+            ]
   )
     .filter((r) => pareceArtigo(r.url) && !seen.has(r.url) && seen.add(r.url))
+    .filter((r) => {
+      // Fonte fora da janela não entra no dossiê: o provedor devolve matéria da
+      // rodada anterior (ou do jogo de ida, meses atrás) e o modelo usa o
+      // número antigo como se fosse atual. Sem data alguma, a fonte é mantida.
+      const bruto = r.publishedAt ?? dataNoCaminhoDaUrl(r.url);
+      if (!bruto) return true;
+      const data = new Date(bruto);
+      if (Number.isNaN(data.getTime())) return true;
+      const janelaFontes = precisaPrevia ? Math.min(diasPrevia, 10) : dias;
+      if (data.getTime() >= Date.now() - janelaFontes * 86_400_000) return true;
+      console.log(
+        `[pesquisador2] fonte fora da janela de ${janelaFontes} dias descartada: ${r.url}`,
+      );
+      return false;
+    })
     .slice(0, 10);
 
   const blocos: Bloco[] = [];
   const limiteArtigos = pauta.formato === 'pos_jogo' ? 8 : 6;
+  const janelaFontes = precisaPrevia ? Math.min(diasPrevia, 10) : dias;
+  const limiteFontes = Date.now() - janelaFontes * 86_400_000;
   for (const r of resultados.slice(0, limiteArtigos)) {
     // O texto bruto do provedor é o artigo; o fetch é apenas fallback.
     const texto = r.rawContent
       ? limparMarkdown(r.rawContent).slice(0, 12000)
       : await fetchPage(r.url, 12000);
     if (!texto) continue;
+    // A busca aberta devolve página de anos atrás sem data no provedor. A data
+    // declarada pela página resolve, mas ela só é confiável quando coincide com
+    // a do caminho da URL; para descartar fonte velha, qualquer data serve.
+    const data = await dataConfiavel(r);
+    const quando = data ? new Date(data) : null;
+    if (quando && !Number.isNaN(quando.getTime()) && quando.getTime() < limiteFontes) {
+      console.log(
+        `[pesquisador2] fonte antiga descartada (${data?.slice(0, 10)}): ${r.url}`,
+      );
+      continue;
+    }
     // O apurador verifica o quote relendo a URL. Página dinâmica que o fetch
     // não reproduz derrubaria fatos verdadeiros: o texto lido aqui é a versão
     // que sustenta o quote e deve ser a mesma usada na verificação.
     lembrarTexto(r.url, texto);
-    const data = await dataConfiavel(r);
     for (const frase of dividirFrases(texto)) {
       if (pareceNavegacao(frase)) continue;
       blocos.push({ url: r.url, titulo: r.title || r.source, frase, data });
@@ -457,6 +523,35 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
       .filter((fonte) => quoteUtil(fonte.quote ?? ''));
 
     if (fontes.length === 0) continue;
+
+    // Prévia e serviço: fato de evento (data, horário, local, transmissão,
+    // arbitragem, escalação) precisa vir de página do próprio confronto. Sem
+    // isso, uma rodada antiga que só fala do Flamengo (ou do adversário)
+    // "confirma" transmissão e desfalque de outro jogo. O trecho pode citar só
+    // um time (página de ingresso oficial escreve "Date and time: ..."), por
+    // isso a checagem olha o contexto da fonte: título da matéria e URL.
+    if (pauta.formato === 'pre_jogo' || pauta.formato === 'onde_assistir') {
+      const evento =
+        /\b(data|hor[áa]rio|est[áa]dio|local|transmiss[ãa]o|onde assistir|arbitragem|[áa]rbitro|ingressos|escala[çc][ãa]o|desfalque)\b/i.test(
+          f.descricao,
+        );
+      const times = termos.slice(0, 2).map((termo) => normalizarParaBusca(termo)).filter(Boolean);
+      if (evento && times.length === 2) {
+        const citados = fontes.filter((fonte) => {
+          const contexto = normalizarParaBusca(
+            `${fonte.titulo ?? ''} ${fonte.url} ${fonte.quote ?? ''}`,
+          );
+          return times.every((time) => contexto.includes(time));
+        });
+        if (citados.length === 0) {
+          console.log(
+            `[pesquisador2] fato de evento fora da página do confronto descartado: ` +
+              f.descricao.slice(0, 80),
+          );
+          continue;
+        }
+      }
+    }
 
     fatos.push({
       descricao: f.descricao,

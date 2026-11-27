@@ -9,6 +9,7 @@ import {
 import {
   citacoesNaoAproveitadas,
   discursoMetaNoTexto,
+  faixaPalavras,
   fatosNaoAproveitados,
   normalizarFormatacao,
   verificarFichaTecnica,
@@ -18,6 +19,7 @@ import {
 } from '../lib/checagens';
 import {
   dataDaAfirmacao,
+  dataAfirmadaNoPassado,
   ehFatoDeProximoJogo,
   escolherVencedora,
   fatoDeResultado,
@@ -32,10 +34,11 @@ import {
   dataPublicacaoNoHtml,
   datasCoincidem,
   nomesProprios,
+  pareceArtigo,
 } from '../lib/search';
 import { quoteSustentaNumeros } from '../lib/verificacao';
 import { completarFicha, extrairFichaDoCorpo } from '../lib/ficha';
-import { formatoSugeridoPeloBriefing, exigenciasDoFormato } from '../lib/formatos';
+import { formatoSugeridoPeloBriefing, exigenciasDoFormato, FORMATOS } from '../lib/formatos';
 import type { Fato, Fonte } from '@newsroom/types';
 import { momentosDiferentesDoJogo } from '../bots/conferidor';
 
@@ -171,6 +174,12 @@ ok(
     '<p>O jogo será no Couto Pereira, às 16h. O Coritiba ainda não divulgou a escalação.</p>',
   ).length === 0,
   'informação não divulgada pelo clube não é meta-discurso',
+);
+ok(
+  discursoMetaNoTexto(
+    '<p>A análise do confronto não depende de atribuir ao rival características que não estão estabelecidas.</p>',
+  ).length > 0,
+  'detecta frase que explica o que o texto não faz com a apuração',
 );
 ok(
   discursoMetaNoTexto('<p>O Flamengo lidera o Brasileirão com 76 pontos.</p>').length === 0,
@@ -427,6 +436,14 @@ ok(
   !momentosDiferentesDoJogo('reportagem', 'pre_jogo'),
   'reportagem e pré-jogo continuam comparáveis',
 );
+ok(
+  momentosDiferentesDoJogo('pre_jogo', 'onde_assistir'),
+  'prévia e serviço do mesmo jogo não são duplicata',
+);
+ok(
+  !momentosDiferentesDoJogo('pre_jogo', 'pre_jogo'),
+  'duas prévias do mesmo jogo continuam comparáveis',
+);
 
 console.log('14) Pós-jogo exige ficha técnica e cronologia');
 {
@@ -655,6 +672,43 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
   );
   ok(termos.includes('Flamengo') && termos.includes('Athletico-PR'), 'nomes próprios preservados');
   ok(!termos.includes('Análise'), 'palavra editorial não vira termo de busca');
+
+  // Todo formato de texto declara extensão. Sem ela, `faixaDoDossie` devolve
+  // null: o Jornalista não recebe alvo, não expande e o Revisor não cobra
+  // tamanho — foi assim que uma prévia saiu com 60 palavras.
+  const semExtensao = Object.entries(FORMATOS)
+    .filter(([formato]) => formato !== 'galeria_de_arte')
+    .filter(([, info]) => !faixaPalavras(info.extensao))
+    .map(([formato]) => formato);
+  ok(semExtensao.length === 0, `todo formato de texto tem extensão (sem: ${semExtensao.join(', ') || 'nenhum'})`);
+  ok(
+    faixaPalavras(FORMATOS.pre_jogo.extensao)?.min === 700,
+    'pré-jogo cobra pelo menos 700 palavras',
+  );
+
+  // Página de jogo do sub-17 não é o profissional, ainda que o título diga
+  // "Série A": o caminho da URL é o único sinal na busca.
+  ok(
+    !pareceArtigo(
+      'https://www.cbf.com.br/futebol-brasileiro/jogos/campeonato-brasileiro/sub-17/2026/flamengo-x-coritiba-saf/832060',
+    ),
+    'página de categoria de base não vira fonte',
+  );
+  ok(
+    pareceArtigo('https://ge.globo.com/pr/futebol/brasileirao-serie-a/jogo/29-11-2026/coritiba-flamengo.ghtml'),
+    'página do jogo profissional continua aceita',
+  );
+
+  // Data de agenda no passado desmente o fato: "o jogo será em 30 de maio"
+  // lido em novembro é a página do jogo de ida.
+  ok(
+    dataAfirmadaNoPassado('O jogo entre Flamengo e Coritiba ocorrerá no dia 30 de maio de 2026', new Date('2026-11-25T12:00:00Z')),
+    'evento com data no passado é descartado',
+  );
+  ok(
+    !dataAfirmadaNoPassado('O jogo será realizado em 29 de novembro de 2026', new Date('2026-11-25T12:00:00Z')),
+    'evento futuro não é afetado',
+  );
 }
 
 if (falhas > 0) {

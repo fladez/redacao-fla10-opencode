@@ -19,9 +19,16 @@ const FORMATOS_ANTES_DO_JOGO = new Set(['pre_jogo', 'onde_assistir']);
  * Pré-jogo/onde assistir e pós-jogo do mesmo confronto são matérias distintas:
  * o primeiro é serviço e contexto; o segundo, resultado e consequência. Título
  * parecido não pode transformar um no duplicado do outro.
+ *
+ * Antes da bola rolar, o serviço (`onde_assistir`) e a prévia (`pre_jogo`)
+ * também são produtos diferentes — um diz onde ver, o outro explica o cenário,
+ * os desfalques e o que o jogo vale. O manual do formato manda não repetir o
+ * serviço na prévia, mas não proíbe as duas peças de existirem.
  */
 export function momentosDiferentesDoJogo(a: string, b: string): boolean {
   const antes = FORMATOS_ANTES_DO_JOGO;
+  const par = new Set([a, b]);
+  if (par.has('pre_jogo') && par.has('onde_assistir')) return true;
   return (antes.has(a) && b === 'pos_jogo') || (a === 'pos_jogo' && antes.has(b));
 }
 
@@ -39,14 +46,15 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
     pautasSimilares(pauta.tituloProvisorio, 5),
   ]);
 
-  // Serviço/prévia de outro momento do mesmo jogo não entra na comparação.
+  // Serviço, prévia e pós-jogo do mesmo jogo são produtos distintos e não
+  // entram na comparação entre si.
   const comparaveis = similares.filter(
     (s) => !momentosDiferentesDoJogo(pauta.formato, s.formato),
   );
   const ignoradosPorMomento = similares.length - comparaveis.length;
   if (ignoradosPorMomento > 0) {
     console.log(
-      `[conferidor] ${ignoradosPorMomento} similar(es) de outro momento do jogo ignorado(s)`,
+      `[conferidor] ${ignoradosPorMomento} similar(es) de outro momento/produto do jogo ignorado(s)`,
     );
   }
 
@@ -97,7 +105,10 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
           `Acima de ${LIMIAR_SUSPEITA.toFixed(2)} é suspeita; acima de ${LIMIAR_DUPLICADO.toFixed(2)} já foi bloqueada.`,
           'Na faixa de suspeita, compare objeto, pergunta e evidência antes de marcar duplicado.',
           'Pré-jogo, onde_assistir e pós-jogo do MESMO confronto são matérias distintas:',
-          'antes do evento o objeto é serviço/contexto; depois, o resultado e o que ele mudou.',
+          'antes do evento o serviço diz onde ver e a prévia explica cenário, desfalques e o que',
+          'o jogo vale; depois, o resultado e o que ele mudou.',
+          'Serviço (onde assistir) e prévia (pre_jogo) do mesmo jogo NÃO são duplicata: são',
+          'peças complementares, com objetos diferentes.',
           'Mesmo time e mesmo adversário não fazem duplicata quando o objeto é outro — placar,',
           'gols e acontecimentos da partida são matéria nova.',
           'Só marque duplicado=true se houver um registro na memória com similaridade medida',
