@@ -690,6 +690,14 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
     faixaPalavras(FORMATOS.pre_jogo.extensao)?.min === 600,
     'pré-jogo cobra pelo menos 600 palavras (700 exigia enchimento)',
   );
+  ok(
+    faixaPalavras(FORMATOS.reportagem.extensao)?.min === 900,
+    'reportagem cobra 900 palavras (2.200 nunca eram sustentados pelo dossiê)',
+  );
+  ok(
+    formatoSugeridoPeloBriefing('Reportagem sobre a campanha do Flamengo') === 'reportagem',
+    'pedido explícito de reportagem define o formato',
+  );
 
   // Página de jogo do sub-17 não é o profissional, ainda que o título diga
   // "Série A": o caminho da URL é o único sinal na busca.

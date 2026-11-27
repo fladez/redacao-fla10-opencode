@@ -162,6 +162,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     buscaCampanhaA,
     buscaCampanhaB,
     buscaData,
+    buscaReportagem,
   ] = await Promise.all([
     pauta.formato === 'onde_assistir' || precisaPrevia
       ? searchWeb(`${baseConfronto} escalações desfalques`, 10, diasPrevia)
@@ -231,6 +232,17 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     precisaFicha
       ? searchWeb(`${baseConfronto} estatísticas`, 8, dias)
       : Promise.resolve([]),
+    // Reportagem é apuração documental, não prévia de confronto: a consulta
+    // pelo assunto principal traz as matérias que sustentam as seções, e o
+    // filtro de relevância usa um termo só para não derrubar o que fala apenas
+    // do clube.
+    pauta.formato === 'reportagem' && termos[0]
+      ? Promise.all([
+          searchWeb(`${termos[0]} brasileirão 2026`, 10, dias),
+          searchWeb(`${termos[0]} título campanha`, 8, dias),
+          termos[1] ? searchWeb(`${termos[1]} brasileirão reta final`, 8, dias) : Promise.resolve([]),
+        ])
+      : Promise.resolve([]),
   ]);
 
   // Pauta de número atual (pontos, posição, série) não pode beber em notícia
@@ -238,14 +250,19 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // rodada anterior deixa de competir com a da rodada atual.
   const diasNoticia = precisaTabela ? Math.min(dias, 7) : dias;
 
+  const assunto = pauta.formato === 'reportagem' ? termos[0] ?? baseConfronto : baseConfronto;
   const [buscaTitulo, buscaAngulo] = await Promise.all([
-    searchWeb(baseConfronto, 15, diasNoticia),
+    searchWeb(assunto, 15, diasNoticia),
     searchWeb(queryAngulo, 15, diasNoticia),
   ]);
 
   const seen = new Set<string>();
-  const relevantesTitulo = filtrarRelevantes(buscaTitulo, baseConfronto);
+  const relevantesTitulo = filtrarRelevantes(buscaTitulo, assunto);
   const relevantesAngulo = filtrarRelevantes(buscaAngulo, queryAngulo);
+  const relevantesReportagem = filtrarRelevantes(
+    (buscaReportagem as SearchResult[][]).flat(),
+    assunto,
+  );
   // Consultas de serviço já são específicas (e a segunda é restrita ao site do
   // clube): o filtro por termos derrubaria a agenda por ela citar só "Flamengo".
   // Fonte primária primeiro — é a que sustenta data, horário e local.
@@ -300,7 +317,8 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     relevantesArbitragem.length +
     relevantesCampanhaA.length +
     relevantesCampanhaB.length +
-    relevantesData.length;
+    relevantesData.length +
+    relevantesReportagem.length;
   const servicoLimpo = semJogoDeIda(relevantesServico);
   const tituloLimpo = semJogoDeIda(relevantesTitulo);
   const contextoLimpo = semJogoDeIda(relevantesContexto);
@@ -378,7 +396,9 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
               ...anguloLimpo,
             ]
           : [
+              ...relevantesReportagem.slice(0, 4),
               ...tituloLimpo.slice(0, 2),
+              ...relevantesReportagem.slice(4),
               ...relevantesTabela.slice(0, 2),
               ...tituloLimpo.slice(2, 4),
               ...relevantesTabela.slice(2),
@@ -404,7 +424,8 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     .slice(0, 10);
 
   const blocos: Bloco[] = [];
-  const limiteArtigos = pauta.formato === 'pos_jogo' ? 8 : precisaPrevia ? 8 : 6;
+  const limiteArtigos =
+    pauta.formato === 'pos_jogo' ? 8 : precisaPrevia || pauta.formato === 'reportagem' ? 8 : 6;
   const janelaFontes = precisaPrevia ? Math.min(diasPrevia, 10) : dias;
   const limiteFontes = Date.now() - janelaFontes * 86_400_000;
   for (const r of resultados.slice(0, limiteArtigos)) {
@@ -448,12 +469,12 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // Onde assistir tem 550–650 palavras: com poucos fatos o texto repete
   // data, posição e escalação. Reportagem também precisa de matéria-prima
   // para sustentar seções sem reafirmar a mesma tese. Prévia segue o mesmo
-  // raciocínio: 700–850 palavras não se sustentam com oito fatos.
+  // raciocínio: 600–780 palavras não se sustentam com oito fatos.
   const limiteFatos =
     pauta.formato === 'onde_assistir'
       ? 12
       : pauta.formato === 'reportagem'
-        ? 10
+        ? 14
         : pauta.formato === 'pos_jogo'
           ? 18
           : precisaPrevia

@@ -80,7 +80,9 @@ export const FORMATOS: Record<FormatoMateria, FormatoInfo> = {
   reportagem: {
     arquivo: 'formatos/reportagens-fla10.md',
     descricao: 'Reportagem e investigação com apuração documental.',
-    extensao: '2.200–2.700 palavras',
+    // O dossiê de reportagem sustenta ~14 fatos: 2.200 palavras eram um
+    // contrato que nunca era cumprido e empurravam o texto para repetição.
+    extensao: '900–1.200 palavras',
     estrutura: ['título e subtítulo', 'abertura com a pergunta', 'apuração e evidências', 'contexto', 'conclusão'],
   },
   flamengo_na_historia: {
@@ -191,5 +193,6 @@ export function formatoSugeridoPeloBriefing(briefing: string): FormatoMateria | 
   const texto = normalizar(briefing);
   if (PEDIDOS_DE_SERVICO.some((padrao) => padrao.test(texto))) return 'onde_assistir';
   if (SINAIS_DE_POS_JOGO.some((padrao) => padrao.test(texto))) return 'pos_jogo';
+  if (/\breportagem\b/.test(texto)) return 'reportagem';
   return null;
 }
