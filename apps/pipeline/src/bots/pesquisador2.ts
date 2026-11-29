@@ -152,28 +152,45 @@ async function complementarFatos(
     const indices = fonte.indices.slice(0, 40);
     if (indices.length < 5) continue;
 
-    const linhas = indices.map((i, local) => `[${local}] ${blocos[i].frase}`).join('\n');
-    const { data } = await chatJSON({
-      schema: FatosDeFonteSchema,
-      maxTokens: 2000,
-      messages: [
-        {
-          role: 'system',
-          content: [
-            'Você é o Pesquisador 2 da Redação Fla10.',
-            `Pauta: ${pauta.tituloProvisorio}. Ângulo: ${pauta.angulo}.`,
-            `Esta é a matéria "${fonte.titulo}": extraia até 3 fatos que ELA sustenta.`,
-            'Cada fato indica os índices LOCAIS das frases abaixo. Não invente índices.',
-            'Não repita fatos já apurados:',
-            ...conhecidos.slice(0, 20).map((d) => `- ${d}`),
-          ].join('\n'),
-        },
-        { role: 'user', content: linhas },
-      ],
-    });
+    const linhas = indices
+      .map((i, local) => `[${local}] ${blocos[i].frase}`)
+      .join('\n');
+    let fatosDaFonte: FatoDoModelo[] = [];
+    try {
+      const { data } = await chatJSON({
+        schema: FatosDeFonteSchema,
+        maxTokens: 2000,
+        messages: [
+          {
+            role: 'system',
+            content: [
+              'Você é o Pesquisador 2 da Redação Fla10.',
+              `Pauta: ${pauta.tituloProvisorio}. Ângulo: ${pauta.angulo}.`,
+              `Esta é a matéria "${fonte.titulo}": extraia até 3 fatos que ELA sustenta.`,
+              'Responda SOMENTE com JSON no formato:',
+              '{"fatos":[{"descricao":"fato apurado","hierarquia":"jornalistica","blocos":[0,1]}]}.',
+              'Cada fato indica os índices LOCAIS das frases abaixo. Não invente índices.',
+              'Não repita fatos já apurados:',
+              ...conhecidos.slice(0, 20).map((d) => `- ${d}`),
+            ].join('\n'),
+          },
+          { role: 'user', content: linhas },
+        ],
+      });
+      if (!Array.isArray(data.fatos)) throw new Error('fatos não é uma lista');
+      fatosDaFonte = data.fatos;
+    } catch (erro) {
+      // Passada complementar é oportunidade de diversificar, não etapa crítica:
+      // um JSON malformado aqui não pode encerrar o dossiê principal.
+      console.log(
+        `[pesquisador2] passada por fonte ignorada (${fonte.titulo.slice(0, 40)}): ` +
+          String(erro).slice(0, 160),
+      );
+      continue;
+    }
 
     let adicionados = 0;
-    for (const fato of data.fatos.slice(0, 3)) {
+    for (const fato of fatosDaFonte.slice(0, 3)) {
       const globais = fato.blocos
         .map((local) => indices[local])
         .filter((i): i is number => i !== undefined);
@@ -805,7 +822,11 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // própria. Sem isso, o dossiê de 900 palavras nasce de duas matérias.
   let fatosCrus = data.fatos;
   if (pauta.formato === 'reportagem') {
-    fatosCrus = await complementarFatos(data.fatos, blocos, pauta, 5, limiteFatos);
+    try {
+      fatosCrus = await complementarFatos(data.fatos, blocos, pauta, 5, limiteFatos);
+    } catch (erro) {
+      console.log(`[pesquisador2] passada por fonte abortada: ${String(erro).slice(0, 160)}`);
+    }
   }
   const fatosDoModelo = diversificarFatos(fatosCrus, blocos, limiteFatos, preservarOrdem);
   if (fatosDoModelo.length < fatosCrus.length) {
