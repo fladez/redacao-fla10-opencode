@@ -39,9 +39,10 @@ import {
 import { quoteSustentaNumeros } from '../lib/verificacao';
 import { completarFicha, extrairFichaDoCorpo } from '../lib/ficha';
 import { formatoSugeridoPeloBriefing, exigenciasDoFormato, FORMATOS } from '../lib/formatos';
-import type { Fato, Fonte } from '@newsroom/types';
+import type { Draft, Fato, Fonte } from '@newsroom/types';
 import { momentosDiferentesDoJogo } from '../bots/conferidor';
 import { diversificarFatos } from '../bots/pesquisador2';
+import { relatorioSemModelo } from '../bots/revisor';
 import {
   descartarFatosQueContradizemBriefing,
   numerosObrigatoriosDaPauta,
@@ -837,6 +838,41 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
       ).fatos.map((f) => f.descricao).join(' | ') ===
         'A regularidade ao longo das 38 rodadas do campeonato',
       'marca deixada no Pesquisador 1 é lida com o mesmo qualificador do briefing',
+    );
+  }
+
+  // Falha transitória da LLM não pode virar "reprovado 0/10" no Gate 2.
+  {
+    const draft: Draft = {
+      pautaId: '11111111-1111-4111-8111-111111111111',
+      formato: 'reportagem',
+      titulo: 'Flamengo campeão do Brasileirão 2026',
+      subtitulo: 'Título veio com duas rodadas de antecedência',
+      corpo: '<h3>Flamengo campeão</h3><br>O time garantiu o título.<br><br>',
+      resumoParaIa: 'Flamengo campeão.',
+      seo: {
+        tituloSeo: 'Flamengo campeão do Brasileirão 2026',
+        metaDescription: 'Flamengo campeão do Brasileirão 2026 com duas rodadas de antecedência.',
+        palavraChavePrincipal: 'flamengo campeão',
+        palavrasChaveSecundarias: [],
+      },
+      citacoes: [],
+      estilo: 'padrão',
+    };
+    const relatorio = relatorioSemModelo(draft, [
+      problema('formatacao', 'Título com 74 caracteres'),
+    ]);
+    ok(
+      relatorio.veredito === 'ajustes' && relatorio.scoreQualidade > 0,
+      'revisão indisponível não gera reprovação 0/10',
+    );
+    ok(
+      relatorio.problemas.some((p) => p.trecho === 'revisão automática indisponível'),
+      'falha da revisão automática continua visível para o editor',
+    );
+    ok(
+      relatorio.textoRevisado.includes('O time garantiu o título'),
+      'texto original é preservado quando o modelo falha',
     );
   }
 

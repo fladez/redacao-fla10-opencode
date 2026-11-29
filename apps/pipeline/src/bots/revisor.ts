@@ -1,4 +1,4 @@
-import { chatJSON } from '../lib/llm';
+import { chatJSON, type LLMMessage } from '../lib/llm';
 import { z } from 'zod';
 import { loadKnowledgeFile } from '../lib/knowledge';
 import { track } from '../lib/logger';
@@ -184,6 +184,54 @@ async function corrigirResiduos(entrada: {
 }
 
 /**
+ * Quando as duas tentativas de revisão falham, o texto segue ao Gate 2 com os
+ * problemas automáticos visíveis. A falha do modelo não é reprovação editorial:
+ * isso é decidido no gate humano, com base nas checagens objetivas.
+ */
+export function relatorioSemModelo(
+  draft: Draft,
+  automaticos: Problema[],
+): RelatorioRevisao {
+  const corpo = normalizarFormatacao(draft.corpo);
+  const seo = {
+    ...draft.seo,
+    palavraChavePrincipal: ajustarPalavraChave(
+      draft.seo.palavraChavePrincipal,
+      draft.titulo,
+      draft.subtitulo,
+    ),
+  };
+  return {
+    draftId: draft.pautaId,
+    veredito: 'ajustes',
+    scoreQualidade: Math.max(1, 10 - automaticos.length),
+    problemas: [
+      {
+        tipo: 'formatacao',
+        trecho: 'revisão automática indisponível',
+        sugestao: 'PENDENTE — o texto não foi revisado pelo modelo; decisão final do editor.',
+      },
+      ...automaticos.map((p) => ({ ...p, sugestao: `PENDENTE — ${p.sugestao}` })),
+    ],
+    textoRevisado: corpo,
+    pacote: {
+      pautaId: draft.pautaId,
+      titulo: draft.titulo,
+      subtitulo: draft.subtitulo,
+      slug: slugify(draft.titulo),
+      corpo,
+      resumoParaIa: draft.resumoParaIa,
+      seo,
+      fichaTecnica: draft.fichaTecnica,
+      creditos: 'Redação Fla10',
+      formato: draft.formato,
+      dataApuracao: new Date(),
+      versao: 1,
+    },
+  };
+}
+
+/**
  * Revisor — revisão final da matéria pronta pelo Jornalista.
  * Combina checagens automáticas (formatação, repetição, tamanho, SEO) com a
  * revisão de texto do modelo, e entrega a matéria pronta para o Gate 2.
@@ -218,12 +266,18 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   let costUsd = 0;
   let model = process.env.LLM_MODEL ?? 'desconhecido';
 
-  try {
-    const resposta = await chatJSON({
+  const revisar = (mensagens: LLMMessage[], maxTokens: number) =>
+    chatJSON({
       schema: RevisaoLLMSchema,
-      maxTokens: 16000,
+      maxTokens,
       model: process.env.LLM_MODEL_REVISOR,
-      messages: [
+      messages: mensagens,
+    });
+
+  try {
+    let resposta;
+    try {
+      resposta = await revisar([
       {
         role: 'system',
         content: [
@@ -320,53 +374,55 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
           modeloFormato,
         ].join('\n'),
       },
-      ],
-    });
+      ], 16000);
+    } catch (erro) {
+      // JSON malformado é falha transitória do modelo, não reprovação da
+      // matéria. Segunda tentativa com prompt enxuto e menos tokens de saída.
+      console.warn(
+        `[revisor] primeira revisão falhou: ${(erro as Error).message.slice(0, 100)}; ` +
+          'tentando novamente com formato enxuto',
+      );
+      resposta = await revisar(
+        [
+          {
+            role: 'system',
+            content: [
+              'Você é o Revisor da Redação Fla10.',
+              'Responda SOMENTE com JSON válido, sem texto fora dele.',
+              'Devolva: veredito, scoreQualidade, problemas, textoRevisado e pacote.',
+              'Corrija os problemas automáticos, sem introduzir comentários sobre a apuração.',
+            ].join('\n'),
+          },
+          {
+            role: 'user',
+            content: JSON.stringify(
+              {
+                titulo: draft.titulo,
+                subtitulo: draft.subtitulo,
+                corpo: draft.corpo,
+                problemasAutomaticos: automaticos,
+                faixa: alvoExtensao,
+              },
+              null,
+              2,
+            ).slice(0, 24000),
+          },
+        ],
+        8000,
+      );
+    }
 
     data = resposta.data;
     tokens = resposta.tokens;
     costUsd = resposta.costUsd;
     model = resposta.model;
   } catch (err) {
-    // Revisão que falha não deve derrubar o pipeline: entrega o texto normalizado ao Gate 2.
-    console.warn(`[revisor] revisão não concluída: ${(err as Error).message.slice(0, 120)}`);
-    const corpo = normalizarFormatacao(draft.corpo);
-    const seo = {
-      ...draft.seo,
-      palavraChavePrincipal: ajustarPalavraChave(
-        draft.seo.palavraChavePrincipal,
-        draft.titulo,
-        draft.subtitulo,
-      ),
-    };
-    const relatorio: RelatorioRevisao = {
-      draftId: draft.pautaId,
-      veredito: 'reprovado',
-      scoreQualidade: 0,
-      problemas: [
-        {
-          tipo: 'formatacao',
-          trecho: 'revisão automática indisponível',
-          sugestao: 'PENDENTE — o texto não foi revisado pelo modelo.',
-        },
-        ...automaticos.map((p) => ({ ...p, sugestao: `PENDENTE — ${p.sugestao}` })),
-      ],
-      textoRevisado: corpo,
-      pacote: {
-        pautaId: draft.pautaId,
-        titulo: draft.titulo,
-        subtitulo: draft.subtitulo,
-        slug: slugify(draft.titulo),
-        corpo,
-        resumoParaIa: draft.resumoParaIa,
-        seo,
-        fichaTecnica: draft.fichaTecnica,
-        creditos: 'Redação Fla10',
-        formato: draft.formato,
-        dataApuracao: new Date(),
-        versao: 1,
-      },
-    };
+    // Duas tentativas falharam: o texto segue ao Gate 2 com os problemas
+    // automáticos visíveis, mas sem fingir que o modelo reprovou a matéria.
+    console.warn(
+      `[revisor] revisão não concluída após 2 tentativas: ${(err as Error).message.slice(0, 120)}`,
+    );
+    const relatorio = relatorioSemModelo(draft, automaticos);
     track({
       bot: 'revisor',
       storyId: draft.pautaId,
