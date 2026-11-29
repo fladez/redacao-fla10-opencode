@@ -1,0 +1,37 @@
+name: Redação virtual — quality checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check e build
+        run: pnpm -w build
+
+      - name: Verificações determinísticas
+        run: |
+          pnpm --dir apps/pipeline run verificar:consistencia
+          pnpm --dir apps/pipeline run verificar:datas
+          pnpm --dir apps/pipeline run verificar:servico
+          pnpm --dir apps/pipeline run verificar:quote
