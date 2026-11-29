@@ -599,6 +599,57 @@ function verificarDiscursoMeta(corpo: string): Problema[] {
   ];
 }
 
+/** Um nome que aparece como fora e como provável titular é erro factual. */
+const CONTEXTO_FORA =
+  /\b(desfalca|desfalques|fora|suspenso|suspensa|les[ãa]o|n[ãa]o viajou|n[ãa]o contar[áa]|ausente|impedido)\b/i;
+const CONTEXTO_ESCALACAO =
+  /\b(prov[áa]vel escala[çc][ãa]o|escala[çc][ãa]o prov[áa]vel|prov[áa]veis|aparecem na prov[áa]vel|time prov[áa]vel|escala[çc][ãa]o divulgada)\b/i;
+const NOMES_RUIDO = new Set([
+  'o', 'os', 'a', 'as', 'no', 'na', 'nos', 'nas', 'pelo', 'pela', 'com', 'sem',
+  'segundo', 'ja', 'apos', 'entre', 'para', 'como', 'que', 'ele', 'ela', 'esses',
+  'essas', 'este', 'esta', 'flamengo', 'coritiba', 'coxa', 'rubro negro',
+  'brasileirao', 'campeonato', 'serie a', 'couto pereira', 'estadio', 'curitiba',
+  'nubank parque', 'maracana', 'rodada', 'titulo', 'conmebol', 'libertadores',
+]);
+
+function nomesDaFrase(frase: string): string[] {
+  return [
+    ...frase.matchAll(/\b[A-ZÀ-Ý][a-zà-ÿ]+(?:\s+[A-ZÀ-Ý][a-zà-ÿ]+){0,2}\b/g),
+  ]
+    .map((encontrado) => encontrado[0].trim())
+    .filter((nome) => !NOMES_RUIDO.has(normalizar(nome)));
+}
+
+export function conflitoEscalacaoDesfalque(corpo: string): string[] {
+  const fora = new Set<string>();
+  const escalacao = new Set<string>();
+  for (const frase of frases(corpo)) {
+    const nomes = nomesDaFrase(frase);
+    if (CONTEXTO_FORA.test(frase)) {
+      for (const nome of nomes) fora.add(normalizar(nome));
+    }
+    if (CONTEXTO_ESCALACAO.test(frase)) {
+      for (const nome of nomes) escalacao.add(normalizar(nome));
+    }
+  }
+  return [...fora].filter((nome) => escalacao.has(nome));
+}
+
+function verificarConflitoEscalacaoDesfalque(corpo: string): Problema[] {
+  const conflitos = conflitoEscalacaoDesfalque(corpo);
+  if (conflitos.length === 0) return [];
+
+  return [
+    {
+      tipo: 'consistencia_fato',
+      trecho: conflitos.join(', '),
+      sugestao:
+        'O mesmo jogador aparece como desfalque e como provável titular: retirar o nome ' +
+        'da lista de prováveis (ou da lista de ausências) e manter o restante.',
+    },
+  ];
+}
+
 /** O resumo para IA é um campo separado; não pode virar seção da matéria. */
 function verificarResumoNoCorpo(corpo: string): Problema[] {
   const titulos = [...corpo.matchAll(/<h3[^>]*>(.*?)<\/h3>/gi)].map((m) =>
@@ -784,6 +835,7 @@ export function checarTexto(
   return [
     ...verificarResumoNoCorpo(corpo),
     ...verificarDiscursoMeta(corpo),
+    ...verificarConflitoEscalacaoDesfalque(corpo),
     ...verificarFormatacao(corpo),
     ...verificarFichaTecnica(corpo, formato, draft),
     ...verificarAproveitamento(corpo, formato, dossie),

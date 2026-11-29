@@ -8,6 +8,7 @@ import {
 } from '../lib/consistencia';
 import {
   citacoesNaoAproveitadas,
+  conflitoEscalacaoDesfalque,
   discursoMetaNoTexto,
   faixaPalavras,
   fatosNaoAproveitados,
@@ -803,6 +804,30 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
       diversificarFatos(fatos, blocos, 10, true).map((f) => f.blocos[0]).join(',') ===
         '0,1,2,3,4,5',
       'prévia e pós-jogo mantêm a ordem apurada dos fatos',
+    );
+  }
+
+  // Um jogador não pode estar fora e simultaneamente na provável escalação.
+  {
+    const conflito =
+      '<p>Léo Pereira desfalca a equipe por lesão.</p>' +
+      '<p>Rossi, Léo Ortiz, Léo Pereira e Pedro aparecem na provável escalação.</p>';
+    ok(
+      conflitoEscalacaoDesfalque(conflito).includes('leo pereira'),
+      'detecta atleta fora e na provável escalação',
+    );
+    ok(
+      conflitoEscalacaoDesfalque(
+        '<p>O Flamengo tem quatro desfalques.</p>' +
+          '<p>A provável escalação inclui Rossi e Pedro.</p>',
+      ).length === 0,
+      'nomes distintos nas duas listas não geram conflito',
+    );
+    ok(
+      conflitoEscalacaoDesfalque(
+        '<p>O jogo será no Estádio Couto Pereira, em Curitiba.</p>',
+      ).length === 0,
+      'nome de estádio e cidade não é confundido com jogador',
     );
   }
 
