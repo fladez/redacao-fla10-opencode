@@ -410,6 +410,46 @@ console.log('12) Fonte de previsão e janela do pós-jogo');
     'janela do pós-jogo só vale para pos_jogo',
   );
   ok(
+    impedimentoParaConfirmar(
+      fatoPlacar([previa], 'O jogo começa às 16h no Estádio Couto Pereira.'),
+      referencia,
+      { formato: 'onde_assistir' },
+    ) === null,
+    'palpite no título/URL não bloqueia serviço de onde assistir',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar([previa], 'A transmissão será pela TV Globo e pelo Premiere.'),
+      referencia,
+      { formato: 'pre_jogo' },
+    ) === null,
+    'prévia também aceita transmissão da página com palavra palpite',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar([previa], 'A partida será transmitida ao vivo pela Globo.'),
+      referencia,
+      { formato: 'onde_assistir' },
+    ) === null,
+    'transmissão no passado também é serviço, não previsão',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar([previa], 'O favorito deve vencer por 2 a 0.'),
+      referencia,
+      { formato: 'onde_assistir' },
+    ) === 'previsao',
+    'palpite continua impedido mesmo no formato de serviço',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar([previa], 'O jogo começa às 16h.'),
+      referencia,
+      { formato: 'pos_jogo' },
+    ) === 'previsao',
+    'isenção de serviço não vale para pós-jogo',
+  );
+  ok(
     fatoDeResultado('O Flamengo venceu o Athletico-PR por 2 a 1.'),
     'reconhece fato de resultado',
   );

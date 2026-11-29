@@ -1,6 +1,6 @@
 // Verificação determinística da checagem de quote na página da fonte.
 // Uso: pnpm exec tsx src/scripts/verificar-verificacao.ts
-import { quoteContidoNaPagina } from '../lib/verificacao';
+import { quoteContidoNaPagina, quoteSustentaNumeros } from '../lib/verificacao';
 
 let falhas = 0;
 
@@ -82,6 +82,27 @@ console.log('5) Quote curto não gera falso positivo');
 ok(
   !quoteContidoNaPagina('Globo', paginaCbf),
   'palavra isolada não confirma sozinha',
+);
+
+console.log('6) Data por extenso no fato, dia abreviado no trecho');
+
+const trechoServico =
+  'Campeão brasileiro com duas rodadas de antecipação, o Flamengo vai ao Paraná neste domingo (29), ' +
+  'para enfrentar o Coritiba, pela 37ª e penúltima rodada do nacional.';
+
+ok(
+  quoteSustentaNumeros(
+    'A partida ocorrerá no dia 29 de novembro de 2026.',
+    [trechoServico],
+  ),
+  'dia no trecho sustenta a data por extenso e o ano do contexto',
+);
+ok(
+  !quoteSustentaNumeros(
+    'A partida ocorrerá no dia 30 de novembro de 2026.',
+    [trechoServico],
+  ),
+  'dia diferente do trecho continua rejeitado',
 );
 
 if (falhas > 0) {

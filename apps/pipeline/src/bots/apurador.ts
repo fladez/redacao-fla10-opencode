@@ -53,6 +53,15 @@ export function fonteDePrevisao(fonte: Fonte): boolean {
   return MARCADOR_DE_PREVISAO.test(texto);
 }
 
+/**
+ * Serviço de jogo não é palpite, mesmo quando a matéria que o publica tem
+ * "palpite" no título/URL por SEO. A regra anti-previsão existe para não
+ * transformar opinião em resultado — não para descartar data, horário, estádio,
+ * transmissão ou escalação de um formato que é justamente sobre isso.
+ */
+const FATO_DE_SERVICO =
+  /\b(data|dia|hor[áa]rio|est[áa]dio|local|realizad[ao]s?|ocorrer[aá]|transmiss[ãa]o|transmitid[ao]s?|transmite|canal|tv|streaming|premiere|globo|onde assistir|arbitragem|[áa]rbitro|ingressos|escala[çc][ãa]o|escala[çc]ões|desfalque(s)?|prov[áa]vel|prov[áa]veis|retorno(s)?|suspens[ao]s?|les[ãa]o)\b/i;
+
 /** Fato que afirma resultado de partida: placar, gols, autores, virada. */
 export const FATO_DE_RESULTADO =
   /\b(?:venceu|vencer|derrotou|derrotar|bateu|superou|empatou|empate|virou|virada|placar|resultado|gols?|goleada|p[êe]nalti|vit[óo]ria|derrota)\b/i;
@@ -132,7 +141,12 @@ export function impedimentoParaConfirmar(
 ): 'previsao' | 'anterior_ao_jogo' | null {
   if (fato.fontes.length === 0) return null;
 
-  const uteis = fato.fontes.filter((fonte) => !fonteDePrevisao(fonte));
+  const servicoDoJogo =
+    (contexto.formato === 'pre_jogo' || contexto.formato === 'onde_assistir') &&
+    FATO_DE_SERVICO.test(fato.descricao);
+  const uteis = fato.fontes.filter(
+    (fonte) => servicoDoJogo || !fonteDePrevisao(fonte),
+  );
   if (uteis.length === 0) return 'previsao';
 
   if (contexto.formato !== 'pos_jogo' || !fatoDeResultado(fato.descricao)) {

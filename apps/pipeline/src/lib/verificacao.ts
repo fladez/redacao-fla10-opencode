@@ -82,6 +82,15 @@ export function quoteSustentaNumeros(descricao: string, quotes: string[]): boole
   const digitos = new Set(
     (base.match(/\d[\d.,]*\d|\d/g) ?? []).map((numero) => numero.replace(/[.,]/g, '')),
   );
+  // "29 de novembro de 2026" costuma virar "neste domingo (29)" no trecho.
+  // O dia está na fonte; o ano é o contexto da publicação, não um número
+  // que a frase precise repetir literalmente.
+  const meses =
+    'janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro';
+  const datas = new RegExp(`\\b(\\d{1,2})\\s+de\\s+(${meses})\\s+de\\s+(\\d{4})\\b`, 'gi');
+  for (const data of normalizar(descricao).matchAll(datas)) {
+    if (new RegExp(`\\b${data[1]}\\b`).test(base)) digitos.add(data[3]);
+  }
   return numeros.every((numero) => digitos.has(numero));
 }
 
