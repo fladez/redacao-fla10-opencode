@@ -212,6 +212,18 @@ ok(
 );
 ok(
   discursoMetaNoTexto(
+    '<p>A relação reúne os nomes confirmados, sem antecipar quem ocupará eventuais vagas na equipe.</p>',
+  ).length > 0,
+  'detecta comentário sobre o que o texto não antecipa',
+);
+ok(
+  discursoMetaNoTexto(
+    '<p>Não há informação confirmada sobre quem ocupará as vagas no time.</p>',
+  ).length > 0,
+  'detecta "não há informação confirmada"',
+);
+ok(
+  discursoMetaNoTexto(
     '<p>A condição confirmada é a necessidade de vencer e torcer por tropeços do rival.</p>',
   ).length > 0,
   'detecta "condição confirmada"',
