@@ -16,6 +16,7 @@ import {
   validarAptidaoTemporal,
 } from './lib/datas';
 import { validarServicoDoDossie } from './lib/servico';
+import { descartarFatosQueContradizemBriefing } from './lib/checagens';
 import type {
   Dossie,
   Draft,
@@ -168,7 +169,15 @@ export async function executarPipeline(
       `[apurador] fatos com data futura já vencida rebaixados: ${rebaixados.length}`,
     );
   }
-  const dossieFinal = { ...dossieApurado, fatos: fatosTemporais };
+  const { fatos: fatosCoerentes, descartados } =
+    descartarFatosQueContradizemBriefing(pautaTriada, fatosTemporais);
+  if (descartados.length > 0) {
+    console.log(
+      `[apurador] ${descartados.length} fato(s) com número que contradiz o briefing ` +
+        `descartado(s): ${descartados.map((d) => d.slice(0, 70)).join(' | ')}`,
+    );
+  }
+  const dossieFinal = { ...dossieApurado, fatos: fatosCoerentes };
   const uteis = dossieFinal.fatos.filter(fatoUtil);
   const divergencias = dossieFinal.fatos.reduce((n, f) => n + f.divergencias.length, 0);
   const fontesUteis = [

@@ -1,6 +1,7 @@
 import { chatJSON } from '../lib/llm';
 import { searchWeb } from '../lib/search';
 import { track } from '../lib/logger';
+import { numerosObrigatoriosDaPauta } from '../lib/checagens';
 import { PautaLLMSchema } from './schemas';
 import { EXEMPLO_PAUTA } from './exemplos';
 import type { Pauta } from '@newsroom/types';
@@ -73,9 +74,16 @@ export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
     termosDeBusca: pautaEditor.termosDeBusca ?? [],
     // Data do evento: sustenta a busca datada da prévia e a validade temporal.
     dataAlvo: pautaEditor.dataAlvo,
-    oQueComprovar: Array.isArray(data.oQueComprovar)
-      ? data.oQueComprovar.join(' ')
-      : data.oQueComprovar,
+    oQueComprovar: [
+      Array.isArray(data.oQueComprovar)
+        ? data.oQueComprovar.join(' ')
+        : data.oQueComprovar,
+      // O modelo detalha o "o que comprovar" e costuma apagar a restrição
+      // numérica do briefing; ela precisa sobreviver até a apuração.
+      numerosObrigatoriosDaPauta(pautaEditor),
+    ]
+      .filter(Boolean)
+      .join(' '),
     fontesAVerificar: data.fontesAVerificar ?? [],
     relacaoComPublicadas: [],
     estado: 'ideia',

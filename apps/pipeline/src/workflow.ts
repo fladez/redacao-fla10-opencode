@@ -6,6 +6,7 @@ import {
   validarAptidaoTemporal,
 } from './lib/datas';
 import { validarServicoDoDossie } from './lib/servico';
+import { descartarFatosQueContradizemBriefing } from './lib/checagens';
 
 const approvePautaSignal = defineSignal<[boolean]>('approvePauta');
 const approveDraftSignal = defineSignal<[boolean]>('approveDraft');
@@ -79,7 +80,11 @@ export async function newsroomWorkflow(briefing: string): Promise<NewsroomResult
     dossieApurado.fatos,
     referencia,
   );
-  const dossieFinal = { ...dossieApurado, fatos: fatosTemporais };
+  const { fatos: fatosCoerentes } = descartarFatosQueContradizemBriefing(
+    pautaTriada,
+    fatosTemporais,
+  );
+  const dossieFinal = { ...dossieApurado, fatos: fatosCoerentes };
   const haFatoUtil = dossieFinal.fatos.some(
     (f) =>
       f.categoria === 'confirmada' ||

@@ -1,4 +1,4 @@
-import type { Dossie, Draft, Fato } from '@newsroom/types';
+import type { Dossie, Draft, Fato, Pauta } from '@newsroom/types';
 import { FORMATOS } from './formatos';
 
 export interface Problema {
@@ -789,6 +789,105 @@ export function checarTexto(
     ...verificarTamanho(corpo, formato, dossie),
     ...verificarMetadados(draft),
   ].slice(0, 12);
+}
+
+/**
+ * Número escrito no briefing é restrição, não sugestão: quando a apuração
+ * traz um número diferente para a mesma unidade, o fato honesto à fonte ainda
+ * contradiz o que o editor pediu. Melhor descartá-lo antes da redação do que
+ * deixar o Jornalista substituir "duas rodadas" por "três" no título, no corpo
+ * e no SEO sem ninguém perceber.
+ */
+const NUMEROS_POR_EXTENSO: Record<string, number> = {
+  zero: 0, um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5,
+  seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12,
+  treze: 13, quatorze: 14, quinze: 15, dezesseis: 16, dezessete: 17,
+  dezoito: 18, dezenove: 19, vinte: 20, trinta: 30, quarenta: 40,
+  cinquenta: 50, sessenta: 60, setenta: 70, oitenta: 80, noventa: 90,
+  cem: 100, duzentos: 200, trezentos: 300,
+};
+
+const UNIDADES_NUMERO = [
+  'rodada', 'jogo', 'partida', 'ponto', 'vitoria', 'empate', 'derrota', 'gol',
+  'titulo', 'ano', 'dia', 'semana', 'mes', 'minuto', 'cartao', 'fase', 'etapa',
+  'item', 'exercicio', 'questao',
+];
+
+const PADRAO_NUMERO_UNIDADE = new RegExp(
+  `\\b(\\d+|${Object.keys(NUMEROS_POR_EXTENSO).join('|')})\\s+(${UNIDADES_NUMERO.join('|')})s?\\b`,
+  'gi',
+);
+
+function paresNumeroUnidade(texto: string): Map<string, Set<number>> {
+  const pares = new Map<string, Set<number>>();
+  const normalizado = normalizar(texto);
+  for (const encontrado of normalizado.matchAll(PADRAO_NUMERO_UNIDADE)) {
+    const valor = /^\d+$/.test(encontrado[1])
+      ? Number(encontrado[1])
+      : NUMEROS_POR_EXTENSO[encontrado[1]];
+    if (valor === undefined || !Number.isFinite(valor)) continue;
+    const unidade = encontrado[2].replace(/s$/, '');
+    // "duas rodadas de antecedência" e "38 rodadas de campeonato" são números
+    // diferentes da mesma unidade, mas não competem entre si. O qualificador
+    // evita descartar a segunda por causa da primeira.
+    const resto = normalizado.slice(encontrado.index + encontrado[0].length);
+    let chave = unidade;
+    if (unidade === 'rodada') {
+      if (/^\s*(?:de\s+)?(antecedencia|sobra)\b/.test(resto)) chave = 'rodada:antecedencia';
+      else if (/^\s*restantes?\b/.test(resto)) chave = 'rodada:restantes';
+    }
+    const valores = pares.get(chave) ?? new Set<number>();
+    valores.add(valor);
+    pares.set(chave, valores);
+  }
+  return pares;
+}
+
+/** Reencontra a marca deixada pelo Editor depois que outro bot reescreve a pauta. */
+export function numerosObrigatoriosDaPauta(pauta: Pick<Pauta, 'oQueComprovar'>): string {
+  return pauta.oQueComprovar?.match(/Números obrigatórios do briefing:[^.]*\./)?.[0] ?? '';
+}
+
+/** Números explícitos do briefing, preservados na pauta para a guarda abaixo. */
+export function restricoesNumericasDoTexto(texto: string): string[] {
+  const restricoes: string[] = [];
+  for (const [unidade, valores] of paresNumeroUnidade(texto)) {
+    for (const valor of valores) restricoes.push(`${valor} ${unidade}`);
+  }
+  return restricoes;
+}
+
+export function descartarFatosQueContradizemBriefing(
+  briefing: Pick<Pauta, 'tituloProvisorio' | 'angulo' | 'oQueComprovar'>,
+  fatos: Fato[],
+): { fatos: Fato[]; descartados: string[] } {
+  const permitidos = new Map<string, Set<number>>();
+  for (const texto of [
+    briefing.tituloProvisorio,
+    briefing.angulo,
+    briefing.oQueComprovar ?? '',
+  ]) {
+    for (const [unidade, valores] of paresNumeroUnidade(texto)) {
+      const atuais = permitidos.get(unidade) ?? new Set<number>();
+      for (const valor of valores) atuais.add(valor);
+      permitidos.set(unidade, atuais);
+    }
+  }
+  if (permitidos.size === 0) return { fatos, descartados: [] };
+
+  const descartados: string[] = [];
+  const mantidos = fatos.filter((fato) => {
+    for (const [unidade, valores] of paresNumeroUnidade(fato.descricao)) {
+      const aceitos = permitidos.get(unidade);
+      if (!aceitos) continue;
+      if ([...valores].some((valor) => !aceitos.has(valor))) {
+        descartados.push(fato.descricao);
+        return false;
+      }
+    }
+    return true;
+  });
+  return { fatos: mantidos, descartados };
 }
 
 export { contarPalavras, textoPlano };

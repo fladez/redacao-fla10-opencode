@@ -5,6 +5,7 @@ import { contextoMemoria } from '../lib/memoria';
 import { track } from '../lib/logger';
 import { searchWeb, nomesProprios } from '../lib/search';
 import { datasNoTexto } from '../lib/datas';
+import { restricoesNumericasDoTexto } from '../lib/checagens';
 import { FORMATOS, formatoSugeridoPeloBriefing } from '../lib/formatos';
 import { PautaLLMSchema } from './schemas';
 import { EXEMPLO_PAUTA } from './exemplos';
@@ -135,9 +136,19 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
           d.getTime() <= limite,
       );
     })(),
-    oQueComprovar: Array.isArray(data.oQueComprovar)
-      ? data.oQueComprovar.join(' ')
-      : data.oQueComprovar,
+    oQueComprovar: [
+      Array.isArray(data.oQueComprovar)
+        ? data.oQueComprovar.join(' ')
+        : data.oQueComprovar,
+      // O modelo costuma resumir o briefing e perder o número ("duas rodadas"
+      // vira "título antecipado"). Carregamos os números explícitos na pauta
+      // para que a apuração não os substitua por número diferente de uma fonte.
+      restricoesNumericasDoTexto(briefing).length > 0
+        ? `Números obrigatórios do briefing: ${restricoesNumericasDoTexto(briefing).join(', ')}.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
     fontesAVerificar: data.fontesAVerificar ?? [],
     relacaoComPublicadas: [],
     estado: 'aprovada',

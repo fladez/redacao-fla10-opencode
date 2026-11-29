@@ -42,6 +42,11 @@ import { formatoSugeridoPeloBriefing, exigenciasDoFormato, FORMATOS } from '../l
 import type { Fato, Fonte } from '@newsroom/types';
 import { momentosDiferentesDoJogo } from '../bots/conferidor';
 import { diversificarFatos } from '../bots/pesquisador2';
+import {
+  descartarFatosQueContradizemBriefing,
+  numerosObrigatoriosDaPauta,
+  restricoesNumericasDoTexto,
+} from '../lib/checagens';
 
 let falhas = 0;
 
@@ -745,6 +750,93 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
       diversificarFatos(fatos, blocos, 10, true).map((f) => f.blocos[0]).join(',') ===
         '0,1,2,3,4,5',
       'prévia e pós-jogo mantêm a ordem apurada dos fatos',
+    );
+  }
+
+  // Número escrito no briefing não pode ser substituído por número diferente
+  // que apareça em uma fonte "confirmada".
+  {
+    const briefing = {
+      tituloProvisorio: 'Flamengo é campeão com duas rodadas de antecedência',
+      angulo: 'Campanha do título com 80 pontos',
+      oQueComprovar: 'Números da campanha e desfalques',
+    };
+    const fato = (descricao: string): Fato => ({
+      descricao,
+      categoria: 'confirmada',
+      fontes: [],
+      score: 0,
+      divergencias: [],
+    });
+    const conflitante = fato('O título veio com três rodadas de antecedência');
+    const coerente = fato('O título veio com duas rodadas de antecedência');
+    const outraUnidade = fato('Restam três jogos na competição');
+
+    const filtrados = descartarFatosQueContradizemBriefing(briefing, [
+      conflitante,
+      coerente,
+      outraUnidade,
+    ]);
+    ok(
+      filtrados.fatos.length === 2 && !filtrados.fatos.includes(conflitante),
+      'fato com número diferente do briefing é descartado antes da redação',
+    );
+    ok(
+      filtrados.descartados.length === 1,
+      'descarte por número é registrado com motivo',
+    );
+    ok(
+      descartarFatosQueContradizemBriefing(
+        { ...briefing, tituloProvisorio: 'Campeão com 2 rodadas de sobra' },
+        [fato('O título veio com 3 rodadas de sobra')],
+      ).descartados.length === 1,
+      'número em dígito também é comparado com o número por extenso',
+    );
+    ok(
+      descartarFatosQueContradizemBriefing(
+        {
+          tituloProvisorio: 'Campanha do Flamengo',
+          angulo: 'Análise da temporada',
+          oQueComprovar: '',
+        },
+        [conflitante],
+      ).fatos.length === 1,
+      'briefing sem restrição numérica não descarta fato',
+    );
+    const carregadas = restricoesNumericasDoTexto(
+      'título com duas rodadas de antecedência e 80 pontos',
+    );
+    ok(
+      carregadas.includes('2 rodada:antecedencia') && carregadas.includes('80 ponto'),
+      'números do briefing são carregados na pauta antes da apuração',
+    );
+    ok(
+      numerosObrigatoriosDaPauta({
+        oQueComprovar:
+          'Estatísticas da equipe. Números obrigatórios do briefing: 2 rodada:antecedencia, 80 ponto.',
+      }) === 'Números obrigatórios do briefing: 2 rodada:antecedencia, 80 ponto.',
+      'restrição numérica sobrevive à reescrita da pauta pelo Pesquisador 1',
+    );
+    ok(
+      descartarFatosQueContradizemBriefing(briefing, [
+        fato('A equipe teve regularidade ao longo de 38 rodadas'),
+      ]).fatos.length === 1,
+      'número de outra relação (38 rodadas de campeonato) não conflita com 2 de antecedência',
+    );
+    ok(
+      descartarFatosQueContradizemBriefing(
+        {
+          ...briefing,
+          oQueComprovar:
+            'Números obrigatórios do briefing: 2 rodada:antecedencia.',
+        },
+        [
+          fato('A conquista veio com três rodadas de antecedência'),
+          fato('A regularidade ao longo das 38 rodadas do campeonato'),
+        ],
+      ).fatos.map((f) => f.descricao).join(' | ') ===
+        'A regularidade ao longo das 38 rodadas do campeonato',
+      'marca deixada no Pesquisador 1 é lida com o mesmo qualificador do briefing',
     );
   }
 
