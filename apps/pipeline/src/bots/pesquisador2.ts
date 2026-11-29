@@ -5,7 +5,7 @@ import { dividirFrases, limparMarkdown, quoteUtil, pareceNavegacao, type Bloco }
 import { track } from '../lib/logger';
 import { padroesConfrontoInvertido, resultadoDoConfrontoInvertido } from '../lib/confronto';
 import { preferirTransmissaoOficial } from '../lib/servico';
-import { DossieLLMSchema } from './schemas';
+import { DossieLLMSchema, FatosDeFonteSchema } from './schemas';
 import { EXEMPLO_DOSSIE } from './exemplos';
 import { normalizarParaBusca } from '../lib/consistencia';
 import type { Dossie, Fonte, Fato, Pauta } from '@newsroom/types';
@@ -34,6 +34,160 @@ const FORMATOS_HISTORICOS = new Set(['flamengo_na_historia', 'cronica', 'opiniao
 
 function janelaParaPauta(pauta: Pauta): number {
   return FORMATOS_HISTORICOS.has(pauta.formato) ? 365 : janelaNoticias();
+}
+
+export interface FatoDoModelo {
+  descricao: string;
+  hierarquia: Fato['fontes'][number]['hierarquia'];
+  blocos: number[];
+}
+
+/** Mais que isso de uma matéria só é repetição da mesma fonte no dossiê. */
+export const FATOS_POR_MATERIA = 3;
+
+/**
+ * O modelo concentra a extração nas primeiras matérias que leu, mesmo com oito
+ * fontes boas no texto: o dossiê nasce com duas fontes e a reportagem não tem
+ * com o que sustentar o tamanho. A seleção é redistribuída antes de montar o
+ * dossiê — no máximo 3 fatos por matéria e um fato por vez de cada domínio
+ * (round-robin) — para que cada veículo contribua com o que apurou.
+ *
+ * Formatos com ordem própria ficam de fora: em prévia e onde_assistir o serviço
+ * (data, horário, estádio, transmissão) precisa sair na sequência apurada, e no
+ * pós-jogo a cronologia é o texto.
+ */
+export function diversificarFatos(
+  fatos: FatoDoModelo[],
+  blocos: Bloco[],
+  limite: number,
+  preservarOrdem: boolean,
+): FatoDoModelo[] {
+  if (preservarOrdem) return fatos.slice(0, limite);
+
+  const porMateria = new Map<string, number>();
+  const porDominio = new Map<string, FatoDoModelo[]>();
+  const ordemDosDominios: string[] = [];
+  const excedentes: FatoDoModelo[] = [];
+
+  for (const fato of fatos) {
+    const url =
+      fato.blocos.map((i) => blocos[i]?.url).find((u): u is string => Boolean(u)) ??
+      fato.descricao;
+    const usados = porMateria.get(url) ?? 0;
+    if (usados >= FATOS_POR_MATERIA) {
+      excedentes.push(fato);
+      continue;
+    }
+    porMateria.set(url, usados + 1);
+
+    let dominio = url;
+    try {
+      dominio = new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+      // Fato sem URL válida fica num grupo próprio, sem competir com as fontes.
+    }
+    if (!porDominio.has(dominio)) {
+      porDominio.set(dominio, []);
+      ordemDosDominios.push(dominio);
+    }
+    porDominio.get(dominio)?.push(fato);
+  }
+
+  const selecionados: FatoDoModelo[] = [];
+  let adicionou = true;
+  while (adicionou && selecionados.length < limite) {
+    adicionou = false;
+    for (const dominio of ordemDosDominios) {
+      const proximo = porDominio.get(dominio)?.shift();
+      if (!proximo) continue;
+      selecionados.push(proximo);
+      adicionou = true;
+      if (selecionados.length >= limite) break;
+    }
+  }
+
+  // A cota é preferência, não sentença: quando as fontes diversificadas não
+  // preenchem o dossiê, os fatos excedentes voltam. Cortar apuração boa só
+  // porque veio da mesma matéria encurtava a reportagem sem ganho editorial.
+  for (const fato of excedentes) {
+    if (selecionados.length >= limite) break;
+    selecionados.push(fato);
+  }
+  return selecionados;
+}
+
+/**
+ * A extração única sai das duas primeiras matérias mesmo com sete fontes no
+ * texto. Para reportagem, as fontes que ficaram de fora recebem uma passada
+ * própria: até três fatos por matéria, com os índices locais remapeados para o
+ * texto completo. Assim o dossiê diversifica de fato, não só na ordem.
+ */
+async function complementarFatos(
+  fatosBase: FatoDoModelo[],
+  blocos: Bloco[],
+  pauta: Pauta,
+  alvoFontes: number,
+  limiteFatos: number,
+): Promise<FatoDoModelo[]> {
+  const porFonte = new Map<string, { titulo: string; indices: number[] }>();
+  blocos.forEach((bloco, i) => {
+    const fonte = porFonte.get(bloco.url) ?? { titulo: bloco.titulo, indices: [] };
+    fonte.indices.push(i);
+    porFonte.set(bloco.url, fonte);
+  });
+
+  const usadas = new Set(
+    fatosBase
+      .flatMap((f) => f.blocos.map((i) => blocos[i]?.url))
+      .filter((url): url is string => Boolean(url)),
+  );
+  const faltando = [...porFonte.entries()].filter(([url]) => !usadas.has(url));
+  if (faltando.length === 0) return fatosBase;
+
+  const extras: FatoDoModelo[] = [];
+  const conhecidos = fatosBase.map((f) => f.descricao);
+
+  for (const [url, fonte] of faltando.slice(0, 4)) {
+    if (usadas.size >= alvoFontes) break;
+    const indices = fonte.indices.slice(0, 40);
+    if (indices.length < 5) continue;
+
+    const linhas = indices.map((i, local) => `[${local}] ${blocos[i].frase}`).join('\n');
+    const { data } = await chatJSON({
+      schema: FatosDeFonteSchema,
+      maxTokens: 2000,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Você é o Pesquisador 2 da Redação Fla10.',
+            `Pauta: ${pauta.tituloProvisorio}. Ângulo: ${pauta.angulo}.`,
+            `Esta é a matéria "${fonte.titulo}": extraia até 3 fatos que ELA sustenta.`,
+            'Cada fato indica os índices LOCAIS das frases abaixo. Não invente índices.',
+            'Não repita fatos já apurados:',
+            ...conhecidos.slice(0, 20).map((d) => `- ${d}`),
+          ].join('\n'),
+        },
+        { role: 'user', content: linhas },
+      ],
+    });
+
+    let adicionados = 0;
+    for (const fato of data.fatos.slice(0, 3)) {
+      const globais = fato.blocos
+        .map((local) => indices[local])
+        .filter((i): i is number => i !== undefined);
+      if (globais.length === 0) continue;
+      extras.push({ descricao: fato.descricao, hierarquia: fato.hierarquia, blocos: globais });
+      adicionados += 1;
+    }
+    if (adicionados > 0) usadas.add(url);
+    console.log(
+      `[pesquisador2] passada por fonte: ${adicionados} fato(s) de ${fonte.titulo.slice(0, 50)}`,
+    );
+  }
+
+  return [...fatosBase, ...extras].slice(0, limiteFatos);
 }
 
 /**
@@ -108,6 +262,10 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // Prévia de jogo não bebe em notícia de três semanas: transmissão, desfalque
   // e escalação mudam na semana da partida.
   const diasPrevia = precisaPrevia ? Math.min(dias, 7) : dias;
+  // Reportagem de campanha é pauta de número atual: matéria de três semanas
+  // atrás ainda fala em "precisa somar 11 pontos" e desmente o título já
+  // conquistado. A janela cai para dez dias, como na classificação.
+  const diasReportagem = pauta.formato === 'reportagem' ? Math.min(dias, 10) : dias;
   // Pós-jogo sem a ficha da partida vira análise de tabela: busca própria por
   // gols, autores e dados do jogo, publicados depois da bola rolar.
   const precisaFicha = pauta.formato === 'pos_jogo';
@@ -238,9 +396,11 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     // do clube.
     pauta.formato === 'reportagem' && termos[0]
       ? Promise.all([
-          searchWeb(`${termos[0]} brasileirão 2026`, 10, dias),
-          searchWeb(`${termos[0]} título campanha`, 8, dias),
-          termos[1] ? searchWeb(`${termos[1]} brasileirão reta final`, 8, dias) : Promise.resolve([]),
+          searchWeb(`${termos[0]} brasileirão 2026`, 10, diasReportagem),
+          searchWeb(`${termos[0]} título campanha`, 8, diasReportagem),
+          termos[1]
+            ? searchWeb(`${termos[1]} brasileirão reta final`, 8, diasReportagem)
+            : Promise.resolve([]),
         ])
       : Promise.resolve([]),
   ]);
@@ -248,7 +408,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // Pauta de número atual (pontos, posição, série) não pode beber em notícia
   // de três semanas: a janela de notícias cai para uma semana e a matéria da
   // rodada anterior deixa de competir com a da rodada atual.
-  const diasNoticia = precisaTabela ? Math.min(dias, 7) : dias;
+  const diasNoticia = precisaTabela ? Math.min(dias, 7) : diasReportagem;
 
   const assunto = pauta.formato === 'reportagem' ? termos[0] ?? baseConfronto : baseConfronto;
   const [buscaTitulo, buscaAngulo] = await Promise.all([
@@ -353,6 +513,9 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   // notícia anterior à última rodada não serve para pontos e posição.
   // Em pós-jogo a cobertura do jogo vem primeiro: sem gols e autores o texto
   // vira análise de tabela.
+  // Release de agência é publicado igual em vários portais: título repetido é
+  // a mesma matéria e ocuparia duas das oito vagas de fonte.
+  const titulosVistos = new Set<string>();
   const resultados = (
     pauta.formato === 'pos_jogo'
       ? [
@@ -407,6 +570,12 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   )
     .filter((r) => pareceArtigo(r.url) && !seen.has(r.url) && seen.add(r.url))
     .filter((r) => {
+      const titulo = normalizarParaBusca(r.title ?? '');
+      if (titulo && titulosVistos.has(titulo)) return false;
+      if (titulo) titulosVistos.add(titulo);
+      return true;
+    })
+    .filter((r) => {
       // Fonte fora da janela não entra no dossiê: o provedor devolve matéria da
       // rodada anterior (ou do jogo de ida, meses atrás) e o modelo usa o
       // número antigo como se fosse atual. Sem data alguma, a fonte é mantida.
@@ -414,7 +583,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
       if (!bruto) return true;
       const data = new Date(bruto);
       if (Number.isNaN(data.getTime())) return true;
-      const janelaFontes = precisaPrevia ? Math.min(diasPrevia, 10) : dias;
+      const janelaFontes = precisaPrevia ? Math.min(diasPrevia, 10) : diasNoticia;
       if (data.getTime() >= Date.now() - janelaFontes * 86_400_000) return true;
       console.log(
         `[pesquisador2] fonte fora da janela de ${janelaFontes} dias descartada: ${r.url}`,
@@ -426,14 +595,25 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   const blocos: Bloco[] = [];
   const limiteArtigos =
     pauta.formato === 'pos_jogo' ? 8 : precisaPrevia || pauta.formato === 'reportagem' ? 8 : 6;
-  const janelaFontes = precisaPrevia ? Math.min(diasPrevia, 10) : dias;
+  // Sem teto por matéria, um texto longo consome os 400 blocos sozinho e as
+  // demais fontes nunca chegam ao modelo — foi assim que a reportagem saiu com
+  // duas fontes de oito lidas. Cada veículo recebe uma cota de frases.
+  const frasesPorFonte = Math.max(30, Math.ceil(MAX_BLOCOS / limiteArtigos));
+  const janelaFontes = precisaPrevia ? Math.min(diasPrevia, 10) : diasNoticia;
   const limiteFontes = Date.now() - janelaFontes * 86_400_000;
   for (const r of resultados.slice(0, limiteArtigos)) {
     // O texto bruto do provedor é o artigo; o fetch é apenas fallback.
-    const texto = r.rawContent
+    let texto = r.rawContent
       ? limparMarkdown(r.rawContent).slice(0, 12000)
       : await fetchPage(r.url, 12000);
-    if (!texto) continue;
+    // Veículo esportivo derruba a primeira requisição com frequência; sem a
+    // segunda tentativa a fonte some do dossiê sem aviso e o modelo fica com
+    // duas matérias quando havia oito.
+    if (!texto && !r.rawContent) texto = await fetchPage(r.url, 12000);
+    if (!texto) {
+      console.log(`[pesquisador2] fonte sem texto (fetch vazio): ${r.url}`);
+      continue;
+    }
     // A busca aberta devolve página de anos atrás sem data no provedor. A data
     // declarada pela página resolve, mas ela só é confiável quando coincide com
     // a do caminho da URL; para descartar fonte velha, qualquer data serve.
@@ -449,13 +629,21 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     // não reproduz derrubaria fatos verdadeiros: o texto lido aqui é a versão
     // que sustenta o quote e deve ser a mesma usada na verificação.
     lembrarTexto(r.url, texto);
+    let frasesDaFonte = 0;
     for (const frase of dividirFrases(texto)) {
       if (pareceNavegacao(frase)) continue;
       blocos.push({ url: r.url, titulo: r.title || r.source, frase, data });
+      frasesDaFonte += 1;
+      if (frasesDaFonte >= frasesPorFonte) break;
       if (blocos.length >= MAX_BLOCOS) break;
     }
     if (blocos.length >= MAX_BLOCOS) break;
   }
+
+  const fontesNoTexto = new Set(blocos.map((b) => b.url));
+  console.log(
+    `[pesquisador2] ${blocos.length} frase(s) de ${fontesNoTexto.size} fonte(s) enviadas ao modelo`,
+  );
 
   const listaBlocos = blocos
     .map((b, i) => {
@@ -474,7 +662,7 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
     pauta.formato === 'onde_assistir'
       ? 12
       : pauta.formato === 'reportagem'
-        ? 14
+        ? 18
         : pauta.formato === 'pos_jogo'
           ? 18
           : precisaPrevia
@@ -534,6 +722,17 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
                 'Se as fontes citarem adversários diferentes como "próximo", vale o jogo com',
                 'a data mais próxima de hoje — a agenda entre as fontes traz essa data.',
                 'Sem data confirmada, não inclua o fato.',
+              ]
+            : []),
+          ...(pauta.formato === 'reportagem'
+            ? [
+                'Reportagem é apuração documental, não prévia: levante fatos de veículos',
+                'diferentes, não só da primeira matéria do texto. Números, datas e falas',
+                'de uma fonte só não sustentam o formato; um fato repetido em duas matérias',
+                'é um fato, não dois.',
+                'Aproveite o material: cada resultado, número, data, desfalque, declaração e',
+                'passagem da campanha é um fato próprio, não um resumo do parágrafo. Use os',
+                'fatos que as frases sustentarem, até o limite, sem repetir o mesmo dado.',
               ]
             : []),
           'Classifique a hierarquia: primaria (clube, competição, documento),',
@@ -598,7 +797,25 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
 
   const fatos: Fato[] = [];
 
-  for (const f of data.fatos.slice(0, limiteFatos)) {
+  const preservarOrdem =
+    pauta.formato === 'pre_jogo' ||
+    pauta.formato === 'onde_assistir' ||
+    pauta.formato === 'pos_jogo';
+  // Reportagem: as fontes que a extração única ignorou recebem uma passada
+  // própria. Sem isso, o dossiê de 900 palavras nasce de duas matérias.
+  let fatosCrus = data.fatos;
+  if (pauta.formato === 'reportagem') {
+    fatosCrus = await complementarFatos(data.fatos, blocos, pauta, 5, limiteFatos);
+  }
+  const fatosDoModelo = diversificarFatos(fatosCrus, blocos, limiteFatos, preservarOrdem);
+  if (fatosDoModelo.length < fatosCrus.length) {
+    console.log(
+      `[pesquisador2] seleção mantém ${fatosDoModelo.length} de ${fatosCrus.length} fato(s) ` +
+        '(limite do dossiê)',
+    );
+  }
+
+  for (const f of fatosDoModelo) {
     const referencias = f.blocos.map((i) => blocos[i]).filter(Boolean);
     if (referencias.length === 0) continue;
 

@@ -41,6 +41,7 @@ import { completarFicha, extrairFichaDoCorpo } from '../lib/ficha';
 import { formatoSugeridoPeloBriefing, exigenciasDoFormato, FORMATOS } from '../lib/formatos';
 import type { Fato, Fonte } from '@newsroom/types';
 import { momentosDiferentesDoJogo } from '../bots/conferidor';
+import { diversificarFatos } from '../bots/pesquisador2';
 
 let falhas = 0;
 
@@ -698,6 +699,54 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
     formatoSugeridoPeloBriefing('Reportagem sobre a campanha do Flamengo') === 'reportagem',
     'pedido explícito de reportagem define o formato',
   );
+
+  // Reportagem não pode nascer com duas fontes: a seleção intercala domínios e
+  // só usa a quarta matéria de um veículo quando as outras não preenchem.
+  {
+    const blocos = [
+      { url: 'https://a.com/m1', titulo: 'A1', frase: 'f0' },
+      { url: 'https://a.com/m1', titulo: 'A1', frase: 'f1' },
+      { url: 'https://a.com/m1', titulo: 'A1', frase: 'f2' },
+      { url: 'https://a.com/m1', titulo: 'A1', frase: 'f3' },
+      { url: 'https://b.com/m2', titulo: 'B1', frase: 'f4' },
+      { url: 'https://c.com/m3', titulo: 'C1', frase: 'f5' },
+    ];
+    const fatos = [0, 1, 2, 3, 4, 5].map((i) => ({
+      descricao: `fato ${i}`,
+      hierarquia: 'jornalistica' as const,
+      blocos: [i],
+    }));
+    const selecionados = diversificarFatos(fatos, blocos, 10, false);
+    ok(
+      new Set(selecionados.map((f) => blocos[f.blocos[0]].url.split('/')[2])).size === 3,
+      'seleção intercala os três domínios disponíveis',
+    );
+    ok(
+      selecionados[0].blocos[0] === 0 &&
+        selecionados[1].blocos[0] === 4 &&
+        selecionados[2].blocos[0] === 5,
+      'round-robin começa por um fato de cada fonte',
+    );
+    ok(
+      selecionados.length === 6 && selecionados[5].blocos[0] === 3,
+      'excedente da mesma matéria volta quando não há outra fonte para preencher',
+    );
+    ok(
+      (() => {
+        const curto = diversificarFatos(fatos, blocos, 3, false);
+        return (
+          curto.length === 3 &&
+          new Set(curto.map((f) => blocos[f.blocos[0]].url)).size === 3
+        );
+      })(),
+      'com limite curto, a seleção fica na cota e prioriza fontes distintas',
+    );
+    ok(
+      diversificarFatos(fatos, blocos, 10, true).map((f) => f.blocos[0]).join(',') ===
+        '0,1,2,3,4,5',
+      'prévia e pós-jogo mantêm a ordem apurada dos fatos',
+    );
+  }
 
   // Página de jogo do sub-17 não é o profissional, ainda que o título diga
   // "Série A": o caminho da URL é o único sinal na busca.

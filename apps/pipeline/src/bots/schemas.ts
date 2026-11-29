@@ -55,6 +55,11 @@ export const DossieLLMSchema = z.object({
   lacunas: z.array(z.string()).default([]),
 });
 
+/** Passada por matéria: a mesma extração, restrita a uma fonte que o modelo ignorou. */
+export const FatosDeFonteSchema = z.object({
+  fatos: z.array(FatoLLMSchema),
+});
+
 // ── Apuração ────────────────────────────────────────────────
 const CategoriaLLM = z.preprocess(
   (valor) => (CategoriaAfirmacao.safeParse(valor).success ? valor : 'nao_confirmada'),
