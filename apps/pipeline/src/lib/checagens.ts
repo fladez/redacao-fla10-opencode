@@ -655,17 +655,37 @@ function verificarResumoNoCorpo(corpo: string): Problema[] {
   const titulos = [...corpo.matchAll(/<h3[^>]*>(.*?)<\/h3>/gi)].map((m) =>
     normalizar(textoPlano(m[1])),
   );
-  const temResumo = titulos.some((titulo) => /^resumo( para ia)?$/.test(titulo));
-  if (!temResumo) return [];
+  const temTitulo = titulos.some((titulo) => /^resumo( para ia)?$/.test(titulo));
+  const paragrafo = /^\s*(?:<[^>]+>\s*)*(?:<strong>|<b>)?\s*resumo\s+para\s+ia\s*[:\-–]/i.test(
+    corpo,
+  );
+  if (!temTitulo && !paragrafo) return [];
 
   return [
     {
       tipo: 'formatacao',
-      trecho: '<h3>Resumo para IA</h3>',
+      trecho: paragrafo ? 'Resumo para IA:' : '<h3>Resumo para IA</h3>',
       sugestao:
         'Remover o resumo do corpo: ele é um campo separado (resumoParaIa) e não uma seção da matéria.',
     },
   ];
+}
+
+/**
+ * Remove o resumo para IA que o Revisor às vezes cola no topo do corpo.
+ * O texto continua no campo `resumoParaIa`; no corpo ele duplicaria a matéria.
+ */
+export function removerResumoDoCorpo(corpo: string): { corpo: string; removido: boolean } {
+  let resultado = corpo;
+
+  const secao = /<h3[^>]*>\s*(?:<[^>]+>\s*)*resumo(?:\s+para\s+ia)?\s*(?:<\/[^>]+>\s*)*<\/h3>[\s\S]*?(?=<h3|$)/i;
+  if (secao.test(resultado)) resultado = resultado.replace(secao, '');
+
+  const paragrafo = /^\s*(?:<[^>]+>\s*)*(?:<strong>|<b>)?\s*resumo\s+para\s+ia\s*[:\-–]\s*[\s\S]*?(?:<br\s*\/?>\s*<br\s*\/?>|<\/p>|$)/i;
+  if (paragrafo.test(resultado)) resultado = resultado.replace(paragrafo, '');
+
+  const limpo = resultado.trim();
+  return { corpo: limpo, removido: limpo !== corpo.trim() };
 }
 
 /** Formatos de jogo que exigem ficha técnica no pacote final. */
@@ -693,6 +713,21 @@ export function verificarFichaTecnica(
         `Preencher a fichaTecnica do jogo (partida, data, estádio e competição): ` +
         `o formato ${formato} exige a ficha, mesmo mínima.`,
     });
+  } else {
+    const faltando: string[] = [];
+    if (!ficha?.partida?.trim()) faltando.push('partida');
+    if (!(ficha?.data?.trim() || ficha?.horario?.trim())) faltando.push('data/horário');
+    if (!ficha?.estadio?.trim()) faltando.push('estádio');
+    if (!ficha?.competicao?.trim()) faltando.push('competição');
+    if (faltando.length > 0) {
+      problemas.push({
+        tipo: 'formatacao',
+        trecho: `Ficha técnica incompleta: ${faltando.join(', ')}`,
+        sugestao:
+          'Completar a ficha com os dados do dossiê; se a data não estiver apurada, ' +
+          'registrar a lacuna em vez de copiar a data da ficha da fonte sem conferir.',
+      });
+    }
   }
 
   // Pós-jogo sem os gols: o placar aparece, mas nenhum autor ou minuto.
@@ -720,11 +755,178 @@ export function verificarFichaTecnica(
   return problemas;
 }
 
+/** Nomes que aparecem em fatos de gol sem serem o autor. */
+const NOMES_QUE_NAO_SAO_AUTOR = new Set([
+  'flamengo', 'coritiba', 'palmeiras', 'brasileirao', 'campeonato', 'estadio',
+  'couto', 'pereira', 'curitiba', 'maracana', 'rio', 'janeiro', 'sao', 'paulo',
+  'brasil', 'copa', 'libertadores', 'sul', 'americana', 'serie', 'rodada',
+]);
+
+const VERBO_DE_GOL =
+  /\b(?:gol|gols|marcou|marcaram|empatou|virou|abriu o placar|fez o gol|converteu|descontou|anotou)\b/i;
+
+/** Primeiro nome próprio do fato, que nos fatos de gol é o autor. */
+function autorDoGol(descricao: string): string | null {
+  if (!VERBO_DE_GOL.test(descricao)) return null;
+  const nomes =
+    descricao.match(
+      /\b[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]+(?:\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]+)*/g,
+    ) ?? [];
+  for (const nome of nomes) {
+    const primeiro = normalizar(nome).split(/\s+/)[0];
+    if (NOMES_QUE_NAO_SAO_AUTOR.has(primeiro)) continue;
+    return nome;
+  }
+  return null;
+}
+
+/**
+ * Pós-jogo com 2 a 2 precisa narrar os quatro gols. A checagem de cronologia
+ * só olhava se *algum* autor aparecia; assim, o gol de empate do Coritiba
+ * podia sumir e o texto ainda passava. Aqui cada autor confirmado no dossiê
+ * precisa estar no corpo.
+ */
+export function verificarCronologiaDoDossie(
+  corpo: string,
+  formato: Draft['formato'],
+  dossie?: Pick<Dossie, 'fatos' | 'citacoes' | 'dados'>,
+): Problema[] {
+  if (formato !== 'pos_jogo' || !dossie) return [];
+  const texto = normalizar(textoPlano(corpo));
+  const vistos = new Set<string>();
+  const faltando: string[] = [];
+
+  for (const fato of dossie.fatos) {
+    if (fato.categoria !== 'confirmada' && fato.categoria !== 'atribuida') continue;
+    const autor = autorDoGol(fato.descricao);
+    if (!autor) continue;
+    const chave = normalizar(autor);
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    if (!texto.includes(chave)) faltando.push(autor);
+  }
+
+  if (faltando.length === 0) return [];
+  return [
+    {
+      tipo: 'consistencia_fato',
+      trecho: `Gol de ${faltando.join(', ')} não narrado`,
+      sugestao:
+        'Narrar todos os gols confirmados no dossiê, com autor e momento do jogo; ' +
+        'o placar não fecha se um dos gols fica de fora.',
+    },
+  ];
+}
+
 /** Números que identificam um fato; separador de milhar não conta ("68.545" = 68545). */
 function numerosDe(texto: string): string[] {
   return (texto.match(/\d[\d.,]*\d|\d/g) ?? [])
     .map((numero) => numero.replace(/\D/g, ''))
     .filter((numero) => numero.length >= 2);
+}
+
+/**
+ * Ano do evento trocado pela fonte.
+ *
+ * A ficha de uma cobertura de 29/11/2026 trazia "29 de novembro de 2025" e o
+ * Jornalista copiou o ano errado para o lead e para a ficha técnica. A data de
+ * publicação da fonte é de 2026; o ano do texto é que estava errado. Corrigimos
+ * apenas o caso inequívoco: ano vizinho (referência ±1) e mês/dia a até 10 dias
+ * da referência. Datas históricas (2019, 2024) ficam intactas.
+ */
+const MESES_NOME: Record<string, number> = {
+  janeiro: 0, fevereiro: 1, marco: 2, abril: 3, maio: 4, junho: 5,
+  julho: 6, agosto: 7, setembro: 8, outubro: 9, novembro: 10, dezembro: 11,
+};
+
+const DIAS_SEMANA = [
+  'domingo', 'segunda-feira', 'terça-feira', 'quarta-feira',
+  'quinta-feira', 'sexta-feira', 'sábado',
+];
+
+const DIAS_SEMANA_NUMERO: Record<string, number> = {
+  domingo: 0, segunda: 1, 'segunda feira': 1, terca: 2, 'terca feira': 2,
+  quarta: 3, 'quarta feira': 3, quinta: 4, 'quinta feira': 4,
+  sexta: 5, 'sexta feira': 5, sabado: 6,
+};
+
+const DATA_EXTENSO_COM_DIA = new RegExp(
+  `(?:\\b(domingo|segunda(?:-feira)?|terça(?:-feira)?|terca(?:-feira)?|` +
+    `quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|s[áa]bado)\\b\\s*,?\\s*)?` +
+    `\\b(\\d{1,2})\\s+de\\s+` +
+    `(janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)` +
+    `\\s+de\\s+(\\d{4})\\b`,
+  'gi',
+);
+
+const DATA_NUMERICA = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g;
+
+export interface CorrecaoData {
+  de: string;
+  para: string;
+}
+
+export function corrigirAnoDoEvento(
+  corpo: string,
+  referencia: Date,
+): { corpo: string; correcoes: CorrecaoData[] } {
+  const ano = referencia.getUTCFullYear();
+  const alvo = Date.UTC(ano, referencia.getUTCMonth(), referencia.getUTCDate());
+  const limite = 10 * 86_400_000;
+  const correcoes: CorrecaoData[] = [];
+
+  const dentroDaJanela = (dia: number, mes: number): boolean => {
+    if (mes < 0 || mes > 11 || dia < 1 || dia > 31) return false;
+    return Math.abs(Date.UTC(ano, mes, dia) - alvo) <= limite;
+  };
+
+  let resultado = corpo.replace(
+    DATA_EXTENSO_COM_DIA,
+    (match, semana: string | undefined, dia: string, mesNome: string, anoTexto: string) => {
+      const mes = MESES_NOME[normalizar(mesNome)];
+      const anoNum = Number(anoTexto);
+      if (mes === undefined || Math.abs(anoNum - ano) !== 1) return match;
+      if (!dentroDaJanela(Number(dia), mes)) return match;
+
+      const data = new Date(Date.UTC(ano, mes, Number(dia)));
+      const diaSemanaCorreto = DIAS_SEMANA[data.getUTCDay()];
+      const diaSemanaAtual = semana ? DIAS_SEMANA_NUMERO[normalizar(semana)] : undefined;
+      const trocarDia = !!semana && diaSemanaAtual !== data.getUTCDay();
+      const diaFinal = trocarDia ? diaSemanaCorreto : semana;
+      const novo =
+        (diaFinal ? `${diaFinal}${semana ? ', ' : ''}` : '') +
+        `${dia} de ${mesNome} de ${ano}`;
+      correcoes.push({ de: match, para: novo });
+      return novo;
+    },
+  );
+
+  resultado = resultado.replace(DATA_NUMERICA, (match, dia: string, mes: string, anoTexto: string) => {
+    const mesNum = Number(mes) - 1;
+    const anoNum = Number(anoTexto);
+    if (Math.abs(anoNum - ano) !== 1) return match;
+    if (!dentroDaJanela(Number(dia), mesNum)) return match;
+    const novo = `${dia}/${mes}/${ano}`;
+    correcoes.push({ de: match, para: novo });
+    return novo;
+  });
+
+  return { corpo: resultado, correcoes };
+}
+
+/** A ficha técnica repete a data do corpo: corrige o ano nos dois lugares. */
+export function corrigirAnoNaFicha(
+  ficha: Draft['fichaTecnica'],
+  referencia: Date,
+): Draft['fichaTecnica'] {
+  if (!ficha) return ficha;
+  const corrigida = { ...ficha };
+  for (const [chave, valor] of Object.entries(corrigida)) {
+    if (typeof valor !== 'string') continue;
+    const { corpo } = corrigirAnoDoEvento(valor, referencia);
+    (corrigida as Record<string, string>)[chave] = corpo;
+  }
+  return corrigida;
 }
 
 /**
@@ -838,6 +1040,7 @@ export function checarTexto(
     ...verificarConflitoEscalacaoDesfalque(corpo),
     ...verificarFormatacao(corpo),
     ...verificarFichaTecnica(corpo, formato, draft),
+    ...verificarCronologiaDoDossie(corpo, formato, dossie),
     ...verificarAproveitamento(corpo, formato, dossie),
     ...verificarRepeticoes(corpo),
     ...verificarRessalvas(corpo),

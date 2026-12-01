@@ -251,36 +251,62 @@ export async function searchWeb(
   const tavilyKey = process.env.TAVILY_API_KEY;
   if (tavilyKey) {
     const topico = opcoes.topico ?? 'news';
-    const res = await fetch('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        api_key: tavilyKey,
-        query,
-        max_results: maxResults,
-        search_depth: 'advanced',
-        topic: topico,
-        // `days` só vale para notícias; agenda oficial é página estática.
-        ...(topico === 'news' ? { days: dias } : {}),
-        ...(opcoes.incluirDominios?.length
-          ? { include_domains: opcoes.incluirDominios }
-          : {}),
-        include_raw_content: 'markdown',
-        exclude_domains: DOMINIOS_EXCLUIDOS,
-      }),
-    });
-    const data = await res.json();
-    return (data.results ?? []).map((r: any) => {
-      if (r.raw_content) lembrarTexto(r.url, r.raw_content);
-      return {
-        title: r.title,
-        url: r.url,
-        snippet: r.content,
-        publishedAt: r.published_date,
-        source: safeHostname(r.url),
-        rawContent: r.raw_content ?? undefined,
-      };
-    });
+    const corpo = {
+      api_key: tavilyKey,
+      query,
+      max_results: maxResults,
+      search_depth: 'advanced',
+      topic: topico,
+      // `days` só vale para notícias; agenda oficial é página estática.
+      ...(topico === 'news' ? { days: dias } : {}),
+      ...(opcoes.incluirDominios?.length
+        ? { include_domains: opcoes.incluirDominios }
+        : {}),
+      include_raw_content: 'markdown',
+      exclude_domains: DOMINIOS_EXCLUIDOS,
+    };
+
+    // O pipeline dispara até 14 buscas em paralelo. O provedor devolve 429 em
+    // parte delas e o `data.results ?? []` transformava o limite em "nenhuma
+    // fonte", derrubando o dossiê inteiro. Repetir com espera resolve o caso
+    // transitório sem esconder a falha no log.
+    let ultimoErro = '';
+    for (let tentativa = 0; tentativa < 3; tentativa++) {
+      try {
+        const res = await fetch('https://api.tavily.com/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(corpo),
+        });
+        if (!res.ok) {
+          ultimoErro = `HTTP ${res.status}: ${(await res.text()).slice(0, 120)}`;
+          if (res.status === 429 || res.status >= 500) {
+            await new Promise((r) => setTimeout(r, 600 * (tentativa + 1)));
+            continue;
+          }
+          break;
+        }
+        const data = await res.json();
+        return (data.results ?? []).map((r: any) => {
+          if (r.raw_content) lembrarTexto(r.url, r.raw_content);
+          return {
+            title: r.title,
+            url: r.url,
+            snippet: r.content,
+            publishedAt: r.published_date,
+            source: safeHostname(r.url),
+            rawContent: r.raw_content ?? undefined,
+          };
+        });
+      } catch (err) {
+        ultimoErro = (err as Error).message;
+        await new Promise((r) => setTimeout(r, 600 * (tentativa + 1)));
+      }
+    }
+    console.warn(
+      `[busca] "${query}" falhou após 3 tentativas: ${ultimoErro || 'resposta vazia'}`,
+    );
+    return [];
   }
   return searchBingNews(query, maxResults);
 }

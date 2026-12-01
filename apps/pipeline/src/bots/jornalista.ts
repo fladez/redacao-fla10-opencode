@@ -32,6 +32,40 @@ function normalizarFato(texto: string): string {
     .trim();
 }
 
+/** Campos que compõem a ficha técnica e não precisam de fato no corpo. */
+const DESCRICOES_DE_FICHA =
+  /data|horario|estadio|local|cidade|arbitragem|arbitro|competicao|rodada|partida|transmissao|onde assistir/;
+
+/** Número inteiro dentro do texto, sem casar "12" com "120". */
+function contemNumero(texto: string, valor: string): boolean {
+  if (!valor) return false;
+  const escapado = valor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|\\s)${escapado}(\\s|$)`).test(texto);
+}
+
+/**
+ * Um dado só entra no prompt se algum fato confirmado tratar do mesmo assunto
+ * e citar o mesmo número. Descrição e valor precisam estar no mesmo fato:
+ * "Faltas do Flamengo: 12" não é sustentado por "12 vitórias".
+ */
+function dadoSustentado(
+  dado: { descricao: string; valor: string },
+  fatos: Fato[],
+): boolean {
+  const valor = normalizarFato(dado.valor);
+  if (!valor) return false;
+
+  const descricao = normalizarFato(dado.descricao);
+  if (DESCRICOES_DE_FICHA.test(descricao)) return true;
+
+  const termos = descricao.split(' ').filter((t) => t.length > 3);
+  return fatos.some((fato) => {
+    const texto = normalizarFato(fato.descricao);
+    if (!contemNumero(texto, valor)) return false;
+    return termos.every((termo) => texto.includes(termo));
+  });
+}
+
 /**
  * O apurador às vezes entrega o mesmo fato duas vezes (fontes diferentes). Isso
  * entra no prompt como material novo e volta como repetição no texto.
@@ -87,6 +121,21 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
   );
   const fatosAtribuidos = fatosUnicos(dossie.fatos.filter((f) => f.categoria === 'atribuida'));
 
+  // Dado apurado sem fato que o sustente não pode entrar no corpo. O filtro
+  // antigo só olhava fatos nao_confirmados: "12" de "12 vitórias" liberava
+  // "12 faltas" e o texto saía com posse, faltas e escanteios que nenhuma
+  // fonte confirmou. Agora o dado precisa de um fato confirmado que trate do
+  // mesmo assunto e traga o mesmo número.
+  const fatosQueSustentam = dossie.fatos.filter(
+    (f) =>
+      f.categoria === 'confirmada' ||
+      f.categoria === 'contexto' ||
+      f.categoria === 'atribuida',
+  );
+  const dadosUtilizaveis = dossie.dados.filter((dado) =>
+    dadoSustentado(dado, fatosQueSustentam),
+  );
+
   const faixa = faixaDoDossie(formato.extensao, dossie);
   const metaPalavras = faixa
     ? `O corpo DEVE ter entre ${faixa.min} e ${faixa.max} palavras. ` +
@@ -96,7 +145,7 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
         : '')
     : '';
   const secoesSugeridas = faixa
-    ? Math.max(4, Math.min(6, Math.round(faixa.max / 160)))
+    ? Math.max(4, Math.min(6, Math.round(faixa.max / 190)))
     : 0;
 
   const modeloEscrita = process.env.LLM_MODEL_JORNALISTA;
@@ -137,7 +186,7 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'Use todos os fatos confirmados e de contexto disponíveis.',
           metaPalavras,
           metaPalavras
-            ? `Organize em cerca de ${secoesSugeridas} seções; cada uma com 2 parágrafos de 80 a 100 palavras.`
+            ? `Organize em cerca de ${secoesSugeridas} seções; cada uma com 2 parágrafos de 75 a 95 palavras, cada parágrafo com um fato novo.`
             : '',
           'Todo número do texto (placar, minuto, público, renda, pontos) precisa estar em um dos',
           'fatos fornecidos. Não transporte números, estatísticas ou falas que apareçam apenas',
@@ -191,6 +240,15 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
                 'Em pos_jogo, o corpo narra o jogo: placar, gols com autor e minuto, cartões',
                 'e substituições relevantes. Não escreva só o impacto na tabela; pontos,',
                 'saldo e probabilidade de título são contexto, não substituem a narração.',
+                'Narre TODOS os gols confirmados no dossiê. Se o minuto não estiver no fato,',
+                'cite o autor e o momento (antes do intervalo, na etapa final) sem inventar',
+                'número; nunca deixe um gol confirmado de fora.',
+                'Narre os gols em ordem cronológica, um por vez, e não repita o placar em',
+                'cada parágrafo: o leitor acompanha a sequência.',
+                'Não descreva o ambiente do estádio (bandeiras, escudos, balões, mosaico)',
+                'sem que isso seja notícia; o espaço é do jogo.',
+                'Público, invencibilidade e placar aparecem uma vez cada; não volte a eles',
+                'em outra seção para preencher parágrafo.',
               ]
             : []),
           ...exigenciasDoFormato(pauta.formato),
@@ -250,10 +308,10 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
                 '',
               ]
             : []),
-          ...(dossie.dados.length
+          ...(dadosUtilizaveis.length
             ? [
                 'Dados apurados (use também para preencher a ficha técnica):',
-                dossie.dados.map((d) => `- ${d.descricao}: ${d.valor} (${d.fonte})`).join('\n'),
+                dadosUtilizaveis.map((d) => `- ${d.descricao}: ${d.valor} (${d.fonte})`).join('\n'),
                 '',
               ]
             : []),

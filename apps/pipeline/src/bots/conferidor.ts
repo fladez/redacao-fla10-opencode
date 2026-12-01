@@ -22,6 +22,53 @@ export function momentosDiferentesDoJogo(a: string, b: string): boolean {
   return a !== b;
 }
 
+/** Um pós-jogo de outra rodada não é duplicata do jogo desta rodada. */
+const JANELA_MESMO_JOGO_DIAS = 4;
+
+const TERMOS_GENERICOS = new Set([
+  'flamengo', 'brasileirao', 'campeonato', 'brasileiro', 'serie', 'copa',
+  'futebol', 'jogo', 'partida', 'analise', 'empate', 'vitoria', 'derrota',
+  'rodada', 'tabela', 'classificacao', 'lideranca', 'titulo', 'temporada',
+]);
+
+function normalizarTermo(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * A memória compara títulos por trigrama e dois pós-jogos do Flamengo no
+ * Brasileirão ficam parecidos mesmo sendo de adversários e rodadas diferentes.
+ * Antes de bloquear, confere se é o mesmo recorte de jogo: data próxima e
+ * adversário citado nos dois textos.
+ */
+export function mesmoRecorteDeJogo(pauta: Pauta, similar: Similar): boolean {
+  const formatosDeJogo = new Set(['pos_jogo', 'pre_jogo', 'onde_assistir']);
+  if (!formatosDeJogo.has(pauta.formato)) return true;
+
+  const referencia = new Date(pauta.dataCriacao);
+  const dataSimilar = new Date(similar.data);
+  if (!Number.isNaN(referencia.getTime()) && !Number.isNaN(dataSimilar.getTime())) {
+    const dias = Math.abs(referencia.getTime() - dataSimilar.getTime()) / 86_400_000;
+    if (dias > JANELA_MESMO_JOGO_DIAS) return false;
+  }
+
+  const adversarios = (pauta.termosDeBusca ?? [])
+    .map(normalizarTermo)
+    .filter((termo) => termo.length > 3 && !TERMOS_GENERICOS.has(termo));
+  if (adversarios.length === 0) return true;
+
+  const textoAnterior = normalizarTermo(
+    `${similar.titulo} ${similar.subtitulo} ${similar.angulo}`,
+  );
+  return adversarios.some((termo) => textoAnterior.includes(termo));
+}
+
 /**
  * Conferidor — triagem das pautas trazidas pelo Pesquisador 1.
  * Separa as relevantes, aplicando o rubric editorial e a prevenção de redundância.
@@ -37,14 +84,17 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
   ]);
 
   // Serviço, prévia e pós-jogo do mesmo jogo são produtos distintos e não
-  // entram na comparação entre si.
+  // entram na comparação entre si. Mesmo formato também não basta: dois
+  // pós-jogos de rodadas diferentes são matérias diferentes.
   const comparaveis = similares.filter(
-    (s) => !momentosDiferentesDoJogo(pauta.formato, s.formato),
+    (s) =>
+      !momentosDiferentesDoJogo(pauta.formato, s.formato) &&
+      mesmoRecorteDeJogo(pauta, s),
   );
   const ignoradosPorMomento = similares.length - comparaveis.length;
   if (ignoradosPorMomento > 0) {
     console.log(
-      `[conferidor] ${ignoradosPorMomento} similar(es) de outro momento/produto do jogo ignorado(s)`,
+      `[conferidor] ${ignoradosPorMomento} similar(es) de outro momento/produto/rodada ignorado(s)`,
     );
   }
 

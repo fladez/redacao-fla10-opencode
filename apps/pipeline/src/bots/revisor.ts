@@ -3,13 +3,18 @@ import { z } from 'zod';
 import { loadKnowledgeFile } from '../lib/knowledge';
 import { track } from '../lib/logger';
 import { FORMATOS } from '../lib/formatos';
+import { completarFicha } from '../lib/ficha';
 import {
   ajustarPalavraChave,
   checarTexto,
   contarPalavras,
+  corrigirAnoDoEvento,
+  corrigirAnoNaFicha,
   discursoMetaNoTexto,
   faixaDoDossie,
   normalizarFormatacao,
+  removerResumoDoCorpo,
+  verificarCronologiaDoDossie,
   verificarRepeticoes,
   type Problema,
 } from '../lib/checagens';
@@ -621,6 +626,46 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
       break;
     }
   }
+
+  // Fonte com ficha de ano errado (29/11/2026 publicado como 2025) contamina
+  // lead e ficha. A referência é a apuração; corrigimos só o ano vizinho com
+  // mês/dia próximos, e acertamos o dia da semana junto.
+  const referenciaData = new Date();
+  const correcaoData = corrigirAnoDoEvento(revisado, referenciaData);
+  if (correcaoData.correcoes.length > 0) {
+    console.log(
+      `[revisor] ano do evento corrigido: ` +
+        correcaoData.correcoes.map((c) => `${c.de} → ${c.para}`).join('; '),
+    );
+    revisado = correcaoData.corpo;
+    finalDraft.fichaTecnica = corrigirAnoNaFicha(finalDraft.fichaTecnica, referenciaData);
+  }
+
+  const semResumo = removerResumoDoCorpo(revisado);
+  if (semResumo.removido) {
+    console.log('[revisor] resumo para IA removido do corpo (fica no campo próprio)');
+    revisado = semResumo.corpo;
+  }
+
+  // O Revisor pode acrescentar a ficha no corpo; o pacote usa o objeto da
+  // ficha, então completamos de novo a partir do texto final.
+  if (['onde_assistir', 'pre_jogo', 'pos_jogo'].includes(draft.formato)) {
+    finalDraft.fichaTecnica = completarFicha(finalDraft.fichaTecnica, revisado);
+  }
+
+  // Meta description curta é metadado, não texto editorial: regenerar a partir
+  // do subtítulo e do corpo é mais seguro do que deixar o Gate 2 com pendência.
+  const metaAtual = finalDraft.seo.metaDescription?.trim() ?? '';
+  if (metaAtual.length < 110 || metaAtual.length > 165) {
+    const metaNova = descreverSemTrecho(finalDraft.subtitulo, revisado, [], 160);
+    if (metaNova.length >= 110 && metaNova.length <= 165) {
+      console.log(
+        `[revisor] meta description ajustada: ${metaAtual.length} → ${metaNova.length}`,
+      );
+      finalDraft.seo.metaDescription = metaNova;
+    }
+  }
+
   // Formatação apontada na versão do Jornalista que não existe mais no pacote
   // final (título encurtado, `<br>` normalizado) não deve chegar ao Gate 2 como
   // pendência: o que continua valendo é o que a detecção automática reconhece no
@@ -633,9 +678,10 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   const ficha = finalDraft.fichaTecnica;
   const fichaCompleta =
     !!ficha &&
-    [ficha.partida, ficha.data, ficha.estadio, ficha.competicao].every(
+    [ficha.partida, ficha.estadio, ficha.competicao].every(
       (valor) => typeof valor === 'string' && valor.trim().length > 0,
-    );
+    ) &&
+    (!!ficha.data?.trim() || !!ficha.horario?.trim());
   const apontadosValidos = data.problemas.filter((p) => {
     // O modelo reclama da ficha "como um todo", sem trecho: quando a ficha
     // está preenchida, é falso positivo e não pode reprovar a matéria.
@@ -695,6 +741,11 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   // Problemas factuais e revisão descartada são graves: o editor humano pode
   // aprovar mesmo assim, mas a tela precisa dizer que o texto está reprovado.
   const consistenciaGrave = classificacao.ativos.some((p) => p.tipo === 'consistencia_fato');
+  // A cronologia é estrutural: o problema "Gol de X não narrado" não tem
+  // trecho literal no corpo, então a classificação por trecho o daria como
+  // resolvido. Reavaliar no texto final mantém a reprovação honesta.
+  const cronologiaIncompleta =
+    verificarCronologiaDoDossie(revisado, draft.formato, dossie).length > 0;
   const revisaoDescartada = problemasExtras.some((p) =>
     p.sugestao.startsWith('NOTA — a revisão reduziu demais'),
   );
@@ -717,6 +768,7 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   if (
     veredito !== 'reprovado' &&
     (consistenciaGrave ||
+      cronologiaIncompleta ||
       tamanhoFinalInsuficiente ||
       fichaAusente ||
       tamanhoForaDaFaixa ||
@@ -727,6 +779,7 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
       '[revisor] veredito forçado para reprovado: ' +
         [
           consistenciaGrave ? 'inconsistência factual' : '',
+          cronologiaIncompleta ? 'cronologia incompleta' : '',
           tamanhoFinalInsuficiente ? 'tamanho final abaixo do piso' : '',
           fichaAusente ? 'ficha técnica ausente' : '',
           tamanhoForaDaFaixa ? 'tamanho fora da faixa' : '',
@@ -745,7 +798,7 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
     corpo: revisado,
     resumoParaIa: finalDraft.resumoParaIa,
     seo: finalDraft.seo,
-    fichaTecnica: draft.fichaTecnica,
+    fichaTecnica: finalDraft.fichaTecnica,
     creditos: 'Redação Fla10',
     formato: draft.formato,
     dataApuracao: new Date(),

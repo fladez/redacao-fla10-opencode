@@ -70,6 +70,108 @@ export function fatoDeResultado(descricao: string): boolean {
   return FATO_DE_RESULTADO.test(descricao);
 }
 
+/**
+ * Fato de tabela (pontos, posição, liderança). Depois do jogo, a tabela só
+ * vale se a fonte foi publicada depois da partida: a página de classificação
+ * de 27/11 ainda mostrava 80 pontos e o empate de 29/11 levou o Flamengo a 81.
+ */
+export const FATO_DE_TABELA =
+  /\b(?:pontos?|posi[çc][ãa]o|tabela|classifica[çc][ãa]o|lideran[çc]a|vice-l[íi]der|saldo de gols|aproveitamento)\b/i;
+
+export function fatoDeTabela(descricao: string): boolean {
+  return FATO_DE_TABELA.test(descricao);
+}
+
+/**
+ * Remove do fato o minuto que o trecho da fonte não sustenta.
+ *
+ * O modelo de extração às vezes acrescenta "aos 46 minutos" a um gol que a
+ * matéria descreve sem minuto. O número não existe no quote, então o fato cai
+ * para nao_confirmada e o gol some da matéria — inclusive o gol de empate que
+ * fecha a cronologia do pós-jogo. Retirar só o minuto preserva o fato
+ * (autor e gol), que é o que a fonte realmente prova.
+ */
+const MINUTO_NO_FATO =
+  /\b(?:aos?|no)\s+(\d{1,3})\s*(?:minutos?|min\.?|'|’)(?:\s+(?:do|da)\s+(?:primeiro|segundo|1º|2º)\s+tempo|\s+(?:do|da)\s+(?:etapa|primeira|segunda))?/gi;
+
+export function removerMinutoNaoSustentado(
+  descricao: string,
+  quotes: string[],
+): string {
+  const base = normalizarParaBusca(quotes.join(' '));
+  return descricao
+    .replace(MINUTO_NO_FATO, (match, numero: string) =>
+      new RegExp(`\\b${numero}\\b`).test(base) ? match : '',
+    )
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .trim();
+}
+
+/** Nomes que aparecem em trechos de gol sem serem o autor. */
+const NOMES_SEM_AUTOR = new Set([
+  'flamengo', 'coritiba', 'palmeiras', 'brasileirao', 'campeonato', 'estadio',
+  'couto', 'pereira', 'curitiba', 'maracana', 'rio', 'janeiro', 'sao', 'paulo',
+  'brasil', 'copa', 'libertadores', 'sul', 'americana', 'serie', 'rodada',
+]);
+
+const AUTOR_DE_GOL_NO_TRECHO =
+  /\b([A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]+(?:\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]+){0,2})\s+(?:(?:had\s+)?(?:equalised|opened the scoring|scored|put\s+(?:[A-Z][\wÀ-ÿ]+\s+)?ahead|converted)|empatou|abriu o placar|virou|marcou|converteu)\b/g;
+
+function acaoDoGol(verbo: string): string {
+  const v = verbo.toLowerCase();
+  if (/equalised|empatou/.test(v)) return 'empatou o confronto';
+  if (/opened the scoring|abriu o placar/.test(v)) return 'abriu o placar';
+  if (/put .*ahead|virou/.test(v)) return 'virou o jogo';
+  if (/converted|converteu/.test(v)) return 'converteu a cobrança';
+  return 'marcou';
+}
+
+/**
+ * O modelo de extração às vezes resume dois gols em um fato só. No 2 a 2 do
+ * Coritiba, o fato de Josué trouxe o trecho "Josué opened the scoring and
+ * Tinga equalised", mas Tinga não virou fato — e o gol de empate sumiu da
+ * matéria. O trecho é verificado; aqui só separamos o autor que já está nele.
+ */
+export function completarGolsDoDossie(dossie: Dossie): number {
+  const descricoes = dossie.fatos.map((f) => normalizarParaBusca(f.descricao));
+  const novos: Fato[] = [];
+
+  for (const fato of dossie.fatos) {
+    if (!fatoDeResultado(fato.descricao)) continue;
+    for (const fonte of fato.fontes) {
+      const quote = fonte.quote ?? '';
+      if (quote.length < 20) continue;
+      for (const achado of quote.matchAll(AUTOR_DE_GOL_NO_TRECHO)) {
+        const nome = achado[1].trim();
+        const chave = normalizarParaBusca(nome);
+        if (!chave) continue;
+        if (NOMES_SEM_AUTOR.has(chave.split(' ')[0])) continue;
+        if (descricoes.some((descricao) => descricao.includes(chave))) continue;
+
+        const descricao = `${nome} ${acaoDoGol(achado[0])}.`;
+        descricoes.push(normalizarParaBusca(descricao));
+        novos.push({
+          descricao,
+          categoria: fato.categoria,
+          fontes: [fonte],
+          score: fato.score,
+          divergencias: [],
+        });
+      }
+    }
+  }
+
+  if (novos.length > 0) {
+    dossie.fatos.push(...novos);
+    console.log(
+      `[apurador] ${novos.length} gol(s) separado(s) do trecho: ` +
+        novos.map((f) => `"${f.descricao}"`).join(', '),
+    );
+  }
+  return novos.length;
+}
+
 export interface ContextoApuracao {
   formato?: FormatoMateria;
   /** Início da partida/evento, quando conhecido. */
@@ -119,6 +221,108 @@ export function inicioDoEvento(
 }
 
 /**
+ * Data e hora de um evento descritas no próprio fato.
+ *
+ * Aceita "29 de novembro de 2026, às 16h" e "29/11/2026, às 16h". A hora é
+ * opcional; sem ela, usa o início do dia em UTC. O fuso de Brasília (UTC−3)
+ * é fixo desde 2019, então 16h local viram 19h UTC.
+ */
+function dataDoEventoNoFato(texto: string): Date | null {
+  const base = normalizarParaBusca(texto);
+  const extenso = base.match(
+    new RegExp(
+      `\\b(\\d{1,2}) de (${MESES}) de (\\d{4})(?:[^\\d]{0,20}(\\d{1,2})h(\\d{2})?)?`,
+    ),
+  );
+  // A normalização troca "/" por espaço; a data numérica precisa do texto cru.
+  const numerico = texto.match(
+    /\b(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[^\d]{0,20}(\d{1,2})h(\d{2})?)?/,
+  );
+
+  let dia: number;
+  let mes: number;
+  let ano: number;
+  let hora: number;
+  let minuto: number;
+
+  if (extenso) {
+    dia = Number(extenso[1]);
+    mes = NUMERO_DO_MES[extenso[2]];
+    ano = Number(extenso[3]);
+    hora = Number(extenso[4] ?? 0);
+    minuto = Number(extenso[5] ?? 0);
+  } else if (numerico) {
+    dia = Number(numerico[1]);
+    mes = Number(numerico[2]) - 1;
+    ano = Number(numerico[3]);
+    hora = Number(numerico[4] ?? 0);
+    minuto = Number(numerico[5] ?? 0);
+  } else {
+    return null;
+  }
+
+  if (mes < 0 || mes > 11 || dia < 1 || dia > 31) return null;
+  return new Date(Date.UTC(ano, mes, dia, hora + 3, minuto));
+}
+
+/**
+ * Início real do evento a partir da ficha do dossiê.
+ *
+ * Em pós-jogo, `referencia` é a hora da apuração. Usar "referência − 24h"
+ * como início da partida rejeita cobertura publicada na madrugada seguinte:
+ * no jogo de 29/11 às 16h, a matéria oficial saiu à 0h de 30/11 e ficou 35
+ * minutos fora da janela. Quando uma fonte confirma a data e a hora do jogo,
+ * esse é o início que vale para todos os fatos de resultado.
+ */
+export function inicioDoEventoNoDossie(
+  dossie: Dossie,
+  referencia: Date,
+  formato?: FormatoMateria,
+): Date | null {
+  const limite = 10 * 86_400_000;
+  const candidatos: Array<{ data: Date; distancia: number }> = [];
+
+  for (const fato of dossie.fatos) {
+    if (!/jogo|partida|confronto|realizad|enfrent/i.test(fato.descricao)) continue;
+    const data = dataDoEventoNoFato(fato.descricao);
+    if (!data) continue;
+    const distancia = Math.abs(data.getTime() - referencia.getTime());
+    if (distancia > limite) continue;
+    candidatos.push({ data, distancia });
+  }
+
+  // O dossiê do pós-jogo também cita o próximo compromisso ("volta a campo na
+  // quarta, 2 de dezembro"). Escolher a data mais próxima da apuração pegava
+  // esse jogo futuro e tratava toda a cobertura do jogo de 29/11 como anterior
+  // ao evento. Em pós-jogo, o início é o jogo já disputado: a data não pode
+  // estar depois da referência.
+  const passados = candidatos.filter(
+    (c) => c.data.getTime() <= referencia.getTime() + 6 * 3_600_000,
+  );
+  const pool = formato === 'pos_jogo' && passados.length > 0 ? passados : candidatos;
+  const melhor = pool.sort((a, b) => a.distancia - b.distancia)[0];
+  if (melhor) return melhor.data;
+
+  // Sem ficha com data explícita: a cobertura mais antiga de resultado é um
+  // piso confiável para o início do evento. Uma prévia publicada antes do jogo
+  // não entra (fonte de previsão), e a cobertura de placar não pode ter saído
+  // antes da bola rolar.
+  let piso: number | null = null;
+  for (const fato of dossie.fatos) {
+    if (!fatoDeResultado(fato.descricao)) continue;
+    for (const fonte of fato.fontes) {
+      if (!fonte.data || fonteDePrevisao(fonte)) continue;
+      const data = new Date(fonte.data);
+      if (Number.isNaN(data.getTime())) continue;
+      if (Math.abs(data.getTime() - referencia.getTime()) > limite) continue;
+      if (piso === null || data.getTime() < piso) piso = data.getTime();
+    }
+  }
+
+  return piso === null ? null : new Date(piso);
+}
+
+/**
  * A fonte foi publicada depois do início do evento? Sem data legível não há
  * como provar, mas a ausência também não é prova de erro — não penaliza.
  */
@@ -149,7 +353,10 @@ export function impedimentoParaConfirmar(
   );
   if (uteis.length === 0) return 'previsao';
 
-  if (contexto.formato !== 'pos_jogo' || !fatoDeResultado(fato.descricao)) {
+  if (
+    contexto.formato !== 'pos_jogo' ||
+    (!fatoDeResultado(fato.descricao) && !fatoDeTabela(fato.descricao))
+  ) {
     return null;
   }
 
@@ -234,6 +441,10 @@ export async function apurar(
   contexto: ContextoApuracao = {},
 ): Promise<Dossie> {
   const inicio = Date.now();
+
+  // Antes de verificar quotes e categorizar: um gol que o modelo resumiu
+  // dentro do fato de outro autor precisa existir como fato próprio.
+  completarGolsDoDossie(dossie);
 
   const [apuracao, criterios, verificacao] = await Promise.all([
     loadKnowledgeFile('manual/apuracao-e-integridade-factual.md'),
@@ -322,20 +533,46 @@ export async function apurar(
 
   const impedidos = { previsao: 0, anterior_ao_jogo: 0 };
   const semNumeros: string[] = [];
+  const minutosRemovidos: string[] = [];
   const eventosPassados: string[] = [];
   const ehPreJogo =
     contexto.formato === 'pre_jogo' || contexto.formato === 'onde_assistir';
+  // Pós-jogo apurado horas depois da partida: a ficha do dossiê traz a data e
+  // a hora reais. Sem isso, a janela de 24h contada da referência rejeitava
+  // cobertura publicada na madrugada seguinte ao jogo.
+  const contextoApuracao: ContextoApuracao = {
+    ...contexto,
+    inicioEvento:
+      contexto.inicioEvento ??
+      inicioDoEventoNoDossie(dossie, referencia, contexto.formato) ??
+      undefined,
+  };
 
   const fatos: Fato[] = dossie.fatos.map((original, indice) => {
     // Fonte só é primária em domínio oficial; site de comércio, agregador ou
     // biografia não pode elevar o fato a "confirmada".
+    const fontesAjustadas = original.fontes.map((fonte) =>
+      fonte.hierarquia === 'primaria' && !dominioPrimario(fonte.url)
+        ? { ...fonte, hierarquia: 'jornalistica' as const }
+        : fonte,
+    );
+    const quotes = fontesAjustadas.map((fonte) => fonte.quote ?? '');
+    let descricao = original.descricao;
+    let numerosSustentados = quoteSustentaNumeros(descricao, quotes);
+    if (!numerosSustentados) {
+      const semMinuto = removerMinutoNaoSustentado(descricao, quotes);
+      if (semMinuto !== descricao && quoteSustentaNumeros(semMinuto, quotes)) {
+        minutosRemovidos.push(descricao);
+        descricao = semMinuto;
+        numerosSustentados = true;
+      }
+    }
+    if (!numerosSustentados) semNumeros.push(original.descricao);
+
     const originalAjustado: Fato = {
       ...original,
-      fontes: original.fontes.map((fonte) =>
-        fonte.hierarquia === 'primaria' && !dominioPrimario(fonte.url)
-          ? { ...fonte, hierarquia: 'jornalistica' }
-          : fonte,
-      ),
+      descricao,
+      fontes: fontesAjustadas,
     };
 
     // Previsão não é resultado; e pós-jogo exige fonte posterior à partida.
@@ -344,16 +581,11 @@ export async function apurar(
     const impedimento = impedimentoParaConfirmar(
       originalAjustado,
       referencia,
-      contexto,
+      contextoApuracao,
     );
     // Quote presente na página não basta: os números da afirmação precisam
     // estar no trecho escolhido. O modelo às vezes apoia "público de 45 mil"
     // em um cabeçalho que só diz que houve jogo.
-    const numerosSustentados = quoteSustentaNumeros(
-      originalAjustado.descricao,
-      originalAjustado.fontes.map((fonte) => fonte.quote ?? ''),
-    );
-    if (!numerosSustentados) semNumeros.push(original.descricao);
     const verificacaoSustenta =
       verificacao[indice] && impedimento === null && numerosSustentados;
 
@@ -455,6 +687,15 @@ export async function apurar(
     console.log(
       `[apurador] ${eventosPassados.length} fato(s) de agenda com data no passado: ` +
         eventosPassados
+          .slice(0, 3)
+          .map((descricao) => `"${descricao.slice(0, 60)}"`)
+          .join(', '),
+    );
+  }
+  if (minutosRemovidos.length > 0) {
+    console.log(
+      `[apurador] ${minutosRemovidos.length} fato(s) mantido(s) sem o minuto não sustentado: ` +
+        minutosRemovidos
           .slice(0, 3)
           .map((descricao) => `"${descricao.slice(0, 60)}"`)
           .join(', '),

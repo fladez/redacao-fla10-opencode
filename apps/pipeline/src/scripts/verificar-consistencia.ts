@@ -9,25 +9,33 @@ import {
 import {
   citacoesNaoAproveitadas,
   conflitoEscalacaoDesfalque,
+  corrigirAnoDoEvento,
+  corrigirAnoNaFicha,
   discursoMetaNoTexto,
   faixaPalavras,
   fatosNaoAproveitados,
   normalizarFormatacao,
+  removerResumoDoCorpo,
+  verificarCronologiaDoDossie,
   verificarFichaTecnica,
   verificarRepeticoes,
   verificarRessalvas,
   type Problema,
 } from '../lib/checagens';
 import {
+  completarGolsDoDossie,
   dataDaAfirmacao,
   dataAfirmadaNoPassado,
   ehFatoDeProximoJogo,
   escolherVencedora,
   fatoDeResultado,
+  fatoDeTabela,
   fonteDePrevisao,
   fontePublicadaDepois,
   impedimentoParaConfirmar,
   inicioDoEvento,
+  inicioDoEventoNoDossie,
+  removerMinutoNaoSustentado,
   trechoTemData,
 } from '../bots/apurador';
 import {
@@ -40,8 +48,9 @@ import {
 import { quoteSustentaNumeros } from '../lib/verificacao';
 import { completarFicha, extrairFichaDoCorpo } from '../lib/ficha';
 import { formatoSugeridoPeloBriefing, exigenciasDoFormato, FORMATOS } from '../lib/formatos';
-import type { Draft, Fato, Fonte } from '@newsroom/types';
-import { momentosDiferentesDoJogo } from '../bots/conferidor';
+import type { Dossie, Draft, Fato, Fonte, Pauta } from '@newsroom/types';
+import type { Similar } from '../lib/memoria';
+import { mesmoRecorteDeJogo, momentosDiferentesDoJogo } from '../bots/conferidor';
 import { diversificarFatos } from '../bots/pesquisador2';
 import { relatorioSemModelo } from '../bots/revisor';
 import {
@@ -474,6 +483,137 @@ console.log('12) Fonte de previsão e janela do pós-jogo');
     ).toISOString() === '2026-11-18T00:00:00.000Z',
     'data da afirmação define o início do evento',
   );
+
+  // Pós-jogo apurado na madrugada: a ficha do dossiê tem a hora real do jogo.
+  const dossieComFicha = {
+    fatos: [
+      fatoPlacar([cobertura]),
+      fatoPlacar(
+        [{ ...cobertura, data: 'Thu, 19 Nov 2026 00:10:00 GMT' }],
+        'O jogo foi realizado no Estádio Couto Pereira, em Curitiba, no dia 18 de novembro de 2026, às 16h.',
+      ),
+    ],
+  } as unknown as Dossie;
+  ok(
+    inicioDoEventoNoDossie(dossieComFicha, referencia)?.toISOString() ===
+      '2026-11-18T19:00:00.000Z',
+    'ficha do dossiê define o início real do jogo (16h BRT = 19h UTC)',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar([{ ...cobertura, data: 'Thu, 19 Nov 2026 00:10:00 GMT' }]),
+      referencia,
+      {
+        formato: 'pos_jogo',
+        inicioEvento: inicioDoEventoNoDossie(dossieComFicha, referencia) ?? undefined,
+      },
+    ) === null,
+    'cobertura da madrugada seguinte confirma placar com o início real',
+  );
+
+  const dossieNumerico = {
+    fatos: [
+      fatoPlacar(
+        [cobertura],
+        'A partida de 18/11/2026, às 21h30, terminou 2 a 1.',
+      ),
+    ],
+  } as unknown as Dossie;
+  ok(
+    inicioDoEventoNoDossie(dossieNumerico, referencia)?.toISOString() ===
+      '2026-11-19T00:30:00.000Z',
+    'data numérica com hora também define o início do evento',
+  );
+
+  const dossieSemFicha = {
+    fatos: [
+      fatoPlacar(
+        [{ ...cobertura, data: 'Thu, 19 Nov 2026 00:10:00 GMT' }],
+        'O Flamengo empatou com o Athletico-PR por 2 a 2.',
+      ),
+    ],
+  } as unknown as Dossie;
+  ok(
+    inicioDoEventoNoDossie(dossieSemFicha, referencia)?.toISOString() ===
+      '2026-11-19T00:10:00.000Z',
+    'sem ficha, a cobertura mais antiga de resultado serve de piso',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar(
+        [{ ...cobertura, data: 'Thu, 19 Nov 2026 01:30:00 GMT' }],
+        'O Flamengo empatou com o Athletico-PR por 2 a 2.',
+      ),
+      referencia,
+      {
+        formato: 'pos_jogo',
+        inicioEvento: inicioDoEventoNoDossie(dossieSemFicha, referencia) ?? undefined,
+      },
+    ) === null,
+    'cobertura posterior ao piso confirma o resultado mesmo sem data no dossiê',
+  );
+
+  const dossieComProximoJogo = {
+    fatos: [
+      fatoPlacar(
+        [cobertura],
+        'A partida ocorreu no dia 29 de novembro de 2026, às 16h, no Estádio Couto Pereira.',
+      ),
+      fatoPlacar(
+        [cobertura],
+        'O Flamengo terá a última partida da temporada contra a Chapecoense no dia 2 de dezembro de 2026.',
+      ),
+    ],
+  } as unknown as Dossie;
+  ok(
+    inicioDoEventoNoDossie(
+      dossieComProximoJogo,
+      new Date('2026-12-01T01:38:00Z'),
+      'pos_jogo',
+    )?.toISOString() === '2026-11-29T19:00:00.000Z',
+    'pós-jogo usa o jogo disputado, não o próximo compromisso citado no dossiê',
+  );
+
+  const refAno = new Date('2026-12-01T00:35:00Z');
+  const correcaoAno = corrigirAnoDoEvento(
+    '<p>Flamengo e Coritiba empataram no sábado, 29 de novembro de 2025, no Couto Pereira.</p>',
+    refAno,
+  );
+  ok(
+    correcaoAno.corpo.includes('domingo, 29 de novembro de 2026'),
+    'corrige ano e dia da semana copiados da ficha da fonte',
+  );
+  ok(
+    corrigirAnoDoEvento('O recorde é de 2019.', refAno).corpo.includes('2019'),
+    'não mexe em ano histórico sem data próxima',
+  );
+  ok(
+    corrigirAnoDoEvento('Data: 29/11/2025.', refAno).corpo.includes('29/11/2026'),
+    'corrige data numérica com ano vizinho',
+  );
+  ok(
+    corrigirAnoDoEvento('O jogo foi em 10 de janeiro de 2025.', refAno).corpo.includes('2025'),
+    'data fora da janela de 10 dias fica intacta',
+  );
+  ok(
+    corrigirAnoNaFicha(
+      { horario: '29 de novembro de 2025, às 16h (de Brasília)' },
+      refAno,
+    )?.horario?.includes('2026') === true,
+    'ficha técnica também recebe o ano correto',
+  );
+
+  const comResumo =
+    'Resumo para IA: O Flamengo empatou em 2 a 2.<br><br><h3>O jogo</h3><br>Texto.';
+  const semResumo = removerResumoDoCorpo(comResumo);
+  ok(
+    semResumo.removido && semResumo.corpo.startsWith('<h3>O jogo</h3>'),
+    'resumo para IA colado no topo é removido do corpo',
+  );
+  ok(
+    !removerResumoDoCorpo('<h3>O jogo</h3><br>Texto.').removido,
+    'corpo sem resumo permanece intacto',
+  );
   ok(
     !fontePublicadaDepois(previa, new Date('2026-11-18T00:00:00Z')),
     'fonte de 17/11 não é posterior ao jogo de 18/11',
@@ -481,6 +621,114 @@ console.log('12) Fonte de previsão e janela do pós-jogo');
   ok(
     fontePublicadaDepois(cobertura, new Date('2026-11-18T00:00:00Z')),
     'fonte de 18/11 é posterior ao início do jogo',
+  );
+
+  ok(
+    fatoDeTabela('O Flamengo soma 80 pontos no Campeonato Brasileiro.'),
+    'reconhece fato de tabela/pontuação',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar(
+        [{ ...cobertura, data: 'Tue, 17 Nov 2026 00:00:00 GMT' }],
+        'O Flamengo soma 80 pontos no Campeonato Brasileiro.',
+      ),
+      referencia,
+      { formato: 'pos_jogo', inicioEvento: new Date('2026-11-18T19:00:00Z') },
+    ) === 'anterior_ao_jogo',
+    'tabela publicada antes do jogo não confirma pontuação do pós-jogo',
+  );
+  ok(
+    impedimentoParaConfirmar(
+      fatoPlacar(
+        [{ ...cobertura, data: 'Wed, 18 Nov 2026 23:40:00 GMT' }],
+        'O Flamengo soma 80 pontos no Campeonato Brasileiro.',
+      ),
+      referencia,
+      { formato: 'pos_jogo', inicioEvento: new Date('2026-11-18T19:00:00Z') },
+    ) === null,
+    'tabela publicada depois do jogo continua válida',
+  );
+
+  const quotePedro =
+    'Na cobrança, Pedro bateu no meio do gol e deixou tudo igual: 1 a 1.';
+  ok(
+    removerMinutoNaoSustentado(
+      'Pedro empatou para o Flamengo com um pênalti aos 46 minutos do primeiro tempo.',
+      [quotePedro],
+    ) === 'Pedro empatou para o Flamengo com um pênalti.',
+    'minuto ausente do trecho é removido e o gol permanece',
+  );
+  ok(
+    removerMinutoNaoSustentado(
+      'Samuel Lino virou aos 17 minutos do segundo tempo.',
+      ['A virada veio aos 17 minutos.'],
+    ) === 'Samuel Lino virou aos 17 minutos do segundo tempo.',
+    'minuto sustentado pelo trecho é preservado',
+  );
+
+  const dossieGols = {
+    fatos: [
+      fatoPlacar([cobertura], 'Josué abriu o placar para o Coritiba aos 18 minutos.'),
+      fatoPlacar([cobertura], 'Pedro empatou para o Flamengo com um pênalti.'),
+      fatoPlacar(
+        [cobertura],
+        'Samuel Lino virou o jogo para o Flamengo aos 17 minutos do segundo tempo.',
+      ),
+      fatoPlacar(
+        [cobertura],
+        'Tinga empatou novamente para o Coritiba aos 19 minutos do segundo tempo.',
+      ),
+    ],
+    citacoes: [],
+    dados: [],
+  } as unknown as Dossie;
+  ok(
+    verificarCronologiaDoDossie(
+      '<p>Josué abriu o placar, Pedro empatou e Samuel Lino virou.</p>',
+      'pos_jogo',
+      dossieGols,
+    ).some((p) => p.trecho.includes('Tinga')),
+    'gol confirmado que falta no texto é apontado',
+  );
+  ok(
+    verificarCronologiaDoDossie(
+      '<p>Josué, Pedro, Samuel Lino e Tinga marcaram.</p>',
+      'pos_jogo',
+      dossieGols,
+    ).length === 0,
+    'cronologia completa não gera alerta',
+  );
+
+  const dossieGolResumido = {
+    fatos: [
+      fatoPlacar(
+        [
+          {
+            ...cobertura,
+            quote:
+              'Josué opened the scoring and Tinga equalised after Samuel Lino had put Flamengo ahead.',
+          },
+        ],
+        'Josué abriu o placar para o Coritiba.',
+      ),
+      fatoPlacar(
+        [{ ...cobertura, quote: 'Samuel Lino put the visitors ahead in the 17th minute.' }],
+        'Samuel Lino virou o jogo para o Flamengo.',
+      ),
+    ],
+    citacoes: [],
+    dados: [],
+  } as unknown as Dossie;
+  const adicionados = completarGolsDoDossie(dossieGolResumido);
+  ok(
+    adicionados === 1 &&
+      dossieGolResumido.fatos.some((f) => /Tinga/.test(f.descricao)),
+    'gol de empate resumido no trecho vira fato próprio',
+  );
+  ok(
+    dossieGolResumido.fatos.filter((f) => /Josué|Samuel Lino/.test(f.descricao)).length === 2,
+    'autores já descritos não são duplicados',
   );
 }
 
@@ -510,6 +758,35 @@ ok(
   'duas prévias do mesmo jogo continuam comparáveis',
 );
 
+const pautaCoritiba = {
+  formato: 'pos_jogo',
+  dataCriacao: new Date('2026-12-01T01:44:00Z'),
+  termosDeBusca: ['Flamengo', 'Coritiba', 'Campeonato Brasileiro'],
+} as unknown as Pauta;
+const publicacaoAthletico = {
+  origem: 'publicacao',
+  id: 'x',
+  titulo: 'Flamengo vira e fica a um empate do título brasileiro',
+  subtitulo: 'Carrascal e Jorginho marcaram no primeiro tempo.',
+  angulo: 'Análise da virada do Flamengo sobre o Athletico-PR',
+  formato: 'pos_jogo',
+  data: new Date('2026-11-20T03:33:39Z'),
+  similaridade: 0.78,
+} as unknown as Similar;
+ok(
+  !mesmoRecorteDeJogo(pautaCoritiba, publicacaoAthletico),
+  'pós-jogo de outra rodada não é duplicata mesmo com título parecido',
+);
+ok(
+  mesmoRecorteDeJogo(pautaCoritiba, {
+    ...publicacaoAthletico,
+    titulo: 'Flamengo empata com o Coritiba no Couto Pereira',
+    angulo: 'Análise do empate com o Coritiba',
+    data: new Date('2026-11-30T01:00:00Z'),
+  }),
+  'pós-jogo do mesmo confronto e da mesma rodada continua comparável',
+);
+
 console.log('14) Pós-jogo exige ficha técnica e cronologia');
 {
   const plano = '<p>O Flamengo venceu o Athletico-PR por 2 a 1.</p>';
@@ -528,9 +805,22 @@ console.log('14) Pós-jogo exige ficha técnica e cronologia');
     '<p>O Flamengo venceu o Athletico-PR por 2 a 1.</p>' +
     '<p>Vargas abriu o placar aos 10, Carrascal empatou aos 16 e Jorginho virou de pênalti.</p>';
   const comFicha = verificarFichaTecnica(narrado, 'pos_jogo', {
+    fichaTecnica: {
+      partida: 'Flamengo x Athletico-PR',
+      data: '18 de novembro de 2026',
+      estadio: 'Maracanã',
+      competicao: 'Brasileirão',
+    },
+  });
+  ok(comFicha.length === 0, 'pós-jogo com ficha completa e gols não gera alerta');
+
+  const incompleta = verificarFichaTecnica(narrado, 'pos_jogo', {
     fichaTecnica: { partida: 'Flamengo x Athletico-PR', estadio: 'Maracanã' },
   });
-  ok(comFicha.length === 0, 'pós-jogo com ficha e gols não gera alerta');
+  ok(
+    incompleta.some((p) => /Ficha técnica incompleta/.test(p.trecho)),
+    'ficha sem data ou competição é apontada como incompleta',
+  );
 
   ok(
     verificarFichaTecnica(plano, 'reportagem', {}).length === 0,
@@ -538,7 +828,12 @@ console.log('14) Pós-jogo exige ficha técnica e cronologia');
   );
   ok(
     verificarFichaTecnica('<p>Flamengo 0 a 0 Athletico-PR.</p>', 'pos_jogo', {
-      fichaTecnica: { partida: 'Flamengo x Athletico-PR' },
+      fichaTecnica: {
+        partida: 'Flamengo x Athletico-PR',
+        data: '18 de novembro de 2026',
+        estadio: 'Maracanã',
+        competicao: 'Brasileirão',
+      },
     }).length === 0,
     'placar sem gols não cobra cronologia',
   );
