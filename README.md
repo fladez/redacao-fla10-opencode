@@ -35,6 +35,21 @@ packages/knowledge/       Base de conhecimento curada (RAG + few-shot)
 packages/knowledge-scripts/  Sync da base e seed do RAG
 ```
 
+## Qualidade automatizada
+
+O GitHub Actions (`.github/workflows/quality.yml`) roda em todo push em `main` e
+em pull requests: instala com lockfile congelado, faz type-check/build do
+workspace e executa as quatro verificações determinísticas — consistência,
+datas, serviço e quote. Elas não chamam LLM e não exigem segredos:
+
+```bash
+pnpm -w build
+pnpm --dir apps/pipeline run verificar:consistencia
+pnpm --dir apps/pipeline run verificar:datas
+pnpm --dir apps/pipeline run verificar:servico
+pnpm --dir apps/pipeline run verificar:quote   # inclui verificar-verificacao.ts
+```
+
 ## Pré-requisitos
 
 - Node.js 20+
@@ -172,10 +187,28 @@ As mesmas ações existem em JSON em `/api/execucoes` (envie
 Dois controles mantêm o texto honesto quando o dossiê é magro:
 
 - **Faixa pelo dossiê**: `faixaDoDossie` estima quantas palavras a apuração
-  sustenta (140 por fato aproveitável, 45 por citação, 35 por dado). Se o
-  formato pede mais que isso (`reportagem` pede 2.200–2.700), o alvo cai para o
-  que os fatos sustentam e o número de seções é proporcional. O revisor usa a
-  mesma faixa, então texto curto não é mais automaticamente "reprovado".
+  sustenta (110 por fato aproveitável, 45 por citação, 35 por dado). Se o dossiê
+  não sustenta o piso do formato, o alvo cai para o que os fatos permitem —
+  melhor texto curto e honesto do que repetição. As faixas editoriais são:
+  prévia 600–780, onde assistir 550–650, reportagem 900–1.200, análise
+  700–900. O revisor usa a mesma faixa, então texto curto não é mais
+  automaticamente "reprovado".
+- **Diversidade de fontes**: o Pesquisador 2 dá a cada veículo uma cota de
+  frases, intercala os fatos por domínio (round-robin, até 3 por matéria) e,
+  se a extração concentrar em poucas fontes, faz uma passada nas matérias
+  ignoradas. Contexto de campanha usa janela de 10 dias.
+- **Números do briefing**: números explícitos no briefing (por extenso ou
+  dígito, com unidade e qualificador — "duas rodadas de antecedência") são
+  carregados na pauta e fatos com número diferente para a mesma grandeza são
+  descartados antes da redação. "38 rodadas de campeonato" não conflita com
+  "2 rodadas de antecedência".
+- **Serviço x palpite**: em prévia/onde assistir, fatos de serviço (data,
+  horário, estádio, transmissão, arbitragem, escalação, desfalques) não são
+  descartados só porque a URL da fonte traz "palpite" por SEO. Resultado e
+  favoritismo continuam impedidos.
+- **Escalação x desfalque**: um jogador confirmado como fora não entra na lista
+  de provável titular. `conflitoEscalacaoDesfalque` sinaliza a contradição
+  antes do Gate 2.
 - **Repetição**: fatos duplicados pelo apurador entram uma única vez; os títulos
   das fontes deixam de ir para o prompt (o modelo os transformava em frase); a
   expansão de texto só é aceita se não aumentar a repetição detectada; e a
@@ -188,11 +221,15 @@ Dois controles mantêm o texto honesto quando o dossiê é magro:
   abandonada. Paráfrases sem trecho literal continuam ativas por segurança.
   Verificação: `pnpm --filter @newsroom/pipeline verificar:consistencia`.
 - **Meta-discurso**: quando o dossiê é magro, o Revisor tende a explicar o que
-  falta ("os dados disponíveis não especificam a escalação") em vez de narrar o
-  fato. `discursoMetaNoTexto` detecta as expressões fortes (`os dados
-  disponíveis`, `o material fornecido`, `o dossiê`) e a insistência em
-  `não informa`/`não especifica`. Se a revisão introduzir meta-discurso que o
-  texto do Jornalista não tinha, o corpo revisado é descartado.
+  falta ("os dados disponíveis não especificam a escalação", "não há
+  informação confirmada", "sem antecipar quem ocupará eventuais vagas") em vez
+  de narrar o fato. `discursoMetaNoTexto` detecta as expressões fortes e a
+  insistência em `não informa`/`não especifica`. Se a revisão introduzir
+  meta-discurso que o texto do Jornalista não tinha, o corpo revisado é
+  descartado.
+- **Falha da LLM na revisão**: duas tentativas com prompt enxuto; se ainda
+  falhar, o texto segue ao Gate 2 como `ajustes` (não `reprovado 0/10`) com a
+  nota "revisão automática indisponível" e os problemas automáticos pendentes.
 - **Correção de resíduos**: problema automático que sobrevive à revisão
   (repetição, meta-discurso, formatação) dispara uma passada extra focada
   nesses itens. A nova versão só é aceita se reduzir os resíduos e não truncar o
@@ -241,8 +278,8 @@ de grade de jogos montam o texto em células e a extração entrega
 "16:30Sábado" onde a fonte publica "16:30 Sábado". Sem essa tolerância, quotes
 legítimos da CBF eram recusados e o dossiê inteiro virava `nao_confirmada`,
 bloqueando `onde_assistir` mesmo com transmissão confirmada na fonte oficial.
-Cada trecho precisa ter pelo menos 11 caracteres: palavra solta ("Globo") não
-sustenta fato.
+Cada trecho precisa ter pelo menos 40 caracteres e 8 palavras: palavra solta
+("Globo") não sustenta fato.
 
 Verificação sem LLM:
 `pnpm --filter @newsroom/pipeline verificar:quote`.
