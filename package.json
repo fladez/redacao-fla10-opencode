@@ -8,7 +8,7 @@
     "worker": "turbo run worker --filter=@newsroom/pipeline",
     "start": "turbo run start --filter=@newsroom/pipeline",
     "local": "turbo run local --filter=@newsroom/pipeline",
-    "dashboard": "tsx apps/dashboard/src/server.ts",
+    "dashboard": "tsx scripts/pg.ts start && tsx apps/dashboard/src/server.ts",
     "sync": "turbo run sync --filter=@newsroom/knowledge-scripts",
     "seed": "turbo run seed --filter=@newsroom/knowledge-scripts",
     "memoria:backfill": "turbo run backfill --filter=@newsroom/pipeline",
