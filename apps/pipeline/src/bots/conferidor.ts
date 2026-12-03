@@ -1,5 +1,5 @@
 import { chatJSON } from '../lib/llm';
-import { loadKnowledgeFile } from '../lib/knowledge';
+import { consultarDiretrizes } from '../lib/diretrizes';
 import { searchKnowledge } from '../lib/rag';
 import { pautasSimilares, registrarPauta, type Similar } from '../lib/memoria';
 import { track } from '../lib/logger';
@@ -76,10 +76,12 @@ export function mesmoRecorteDeJogo(pauta: Pauta, similar: Similar): boolean {
 export async function conferir(pauta: Pauta): Promise<Pauta | null> {
   const inicio = Date.now();
 
-  const [publicadas, reservas, redundancia, similares] = await Promise.all([
+  // Rotina bloqueante: a triagem só começa depois de consultar as regras de
+  // pauta, redundância, revisão e confiabilidade do repositório.
+  const [publicadas, reservas, diretrizes, similares] = await Promise.all([
     searchKnowledge(pauta.tituloProvisorio, 10, 'memoria/painel-de-pautas.md'),
     searchKnowledge(pauta.tituloProvisorio, 5, 'memoria/projetos-e-pautas-reservadas.md'),
-    loadKnowledgeFile('operacao/prevencao-de-redundancia.md'),
+    consultarDiretrizes('conferidor', { completo: true }),
     pautasSimilares(pauta.tituloProvisorio, 5),
   ]);
 
@@ -135,6 +137,8 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
         role: 'system',
         content: [
           'Você é o Conferidor da Redação Fla10.',
+          'ANTES DE TRIAR, leia integralmente as REGRAS OBRIGATÓRIAS do repositório e a',
+          'CHECKLIST DE CONFORMIDADE. Elas prevalecem sobre qualquer atalho de triagem.',
           'Faça a triagem de uma pauta. Aplique o rubric (escala 0 a 10):',
           '- relevancia: interesse público e impacto para o torcedor (10 = máximo)',
           '- atualidade: ainda é notícia? (10 = fresquíssima)',
@@ -178,8 +182,11 @@ export async function conferir(pauta: Pauta): Promise<Pauta | null> {
           'Reservas:',
           reservas.length ? reservas.join('\n---\n') : '(nenhuma)',
           '',
-          'Regra de redundância:',
-          redundancia,
+          'REGRAS OBRIGATÓRIAS DO REPOSITÓRIO — leia antes de decidir:',
+          diretrizes.texto,
+          '',
+          'CHECKLIST DE CONFORMIDADE:',
+          diretrizes.checklist,
         ].join('\n'),
       },
     ],

@@ -1,6 +1,6 @@
 import { chatJSON, type LLMMessage } from '../lib/llm';
 import { z } from 'zod';
-import { loadKnowledgeFile } from '../lib/knowledge';
+import { consultarDiretrizes } from '../lib/diretrizes';
 import { track } from '../lib/logger';
 import { FORMATOS } from '../lib/formatos';
 import { completarFicha } from '../lib/ficha';
@@ -109,6 +109,7 @@ async function corrigirResiduos(entrada: {
   residuais: Problema[];
   formato: Draft['formato'];
   dossie?: Dossie;
+  diretrizes?: string;
 }): Promise<{ corpo: string; tokens: number; costUsd: number; model: string } | null> {
   try {
     const { data, tokens, costUsd, model } = await chatJSON({
@@ -120,6 +121,13 @@ async function corrigirResiduos(entrada: {
           role: 'system',
           content: [
             'Você é o Revisor da Redação Fla10.',
+            ...(entrada.diretrizes
+              ? [
+                  'REGRAS OBRIGATÓRIAS DO REPOSITÓRIO (consulte antes de corrigir):',
+                  entrada.diretrizes,
+                  '',
+                ]
+              : []),
             'A revisão anterior deixou problemas objetivos no texto.',
             'Reescreva a matéria corrigindo TODOS os problemas listados.',
             'Devolva em "textoRevisado" a matéria COMPLETA, com todas as seções na mesma ordem.',
@@ -245,12 +253,12 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
   const inicio = Date.now();
   const formato = FORMATOS[draft.formato];
 
-  const [revisao, estilo, seo, modeloFormato] = await Promise.all([
-    loadKnowledgeFile('manual/revisao-e-controle-de-qualidade.md'),
-    loadKnowledgeFile('manual/estilo-e-formatacao.md'),
-    loadKnowledgeFile('manual/seo-e-google-discover.md'),
-    loadKnowledgeFile(formato.arquivo),
-  ]);
+  // Rotina bloqueante: o Revisor consulta as diretrizes do repositório e o
+  // manual do formato antes de emitir qualquer veredito.
+  const diretrizes = await consultarDiretrizes('revisor', {
+    formato: draft.formato,
+    completo: true,
+  });
 
   const automaticos = checarTexto(draft.corpo, draft.formato, draft, dossie);
   if (automaticos.length > 0) {
@@ -287,6 +295,8 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
         role: 'system',
         content: [
           'Você é o Revisor da Redação Fla10.',
+          'Antes de revisar, leia integralmente as REGRAS OBRIGATÓRIAS do repositório',
+          `(formato ${draft.formato}) e a CHECKLIST DE CONFORMIDADE.`,
           'Faça a revisão final da matéria:',
           '- factualidade e consistência com os fatos apurados',
           '- gramática, ortografia, repetições e redundâncias',
@@ -367,17 +377,11 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
           'Detecção automática (corrigir obrigatoriamente):',
           formatarProblemas(automaticos),
           '',
-          'Checklist de revisão:',
-          revisao,
+          'REGRAS OBRIGATÓRIAS DO REPOSITÓRIO — leia antes de revisar:',
+          diretrizes.texto,
           '',
-          'Estilo e formatação:',
-          estilo,
-          '',
-          'SEO:',
-          seo,
-          '',
-          'Modelo do formato:',
-          modeloFormato,
+          'CHECKLIST DE CONFORMIDADE:',
+          diretrizes.checklist,
         ].join('\n'),
       },
       ], 16000);
@@ -590,6 +594,7 @@ export async function revisar(draft: Draft, dossie?: Dossie): Promise<RelatorioR
       residuais,
       formato: draft.formato,
       dossie,
+      diretrizes: diretrizes.texto,
     });
     if (!correcao) break;
     const palavrasCorrecao = contarPalavras(correcao.corpo);

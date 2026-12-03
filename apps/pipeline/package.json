@@ -15,6 +15,7 @@
     "verificar:consistencia": "tsx src/scripts/verificar-consistencia.ts",
     "verificar:servico": "tsx src/scripts/verificar-servico.ts",
     "verificar:quote": "tsx src/scripts/verificar-verificacao.ts",
+    "verificar:diretrizes": "tsx src/scripts/verificar-diretrizes.ts",
     "build": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

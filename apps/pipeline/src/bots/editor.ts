@@ -1,4 +1,5 @@
 import { chatJSON } from '../lib/llm';
+import { consultarDiretrizes } from '../lib/diretrizes';
 import { loadKnowledgeFile } from '../lib/knowledge';
 import { searchKnowledge } from '../lib/rag';
 import { contextoMemoria } from '../lib/memoria';
@@ -18,10 +19,12 @@ import type { Pauta } from '@newsroom/types';
 export async function editorPlanejar(briefing: string): Promise<Pauta> {
   const inicio = Date.now();
 
-  const [painel, reservas, fluxo, memoria] = await Promise.all([
+  // Rotina bloqueante: o Editor consulta identidade, estilo, gestão de pautas,
+  // fluxo e prevenção de redundância antes de definir qualquer pauta.
+  const [painel, reservas, diretrizes, memoria] = await Promise.all([
     searchKnowledge(briefing, 10, 'memoria/painel-de-pautas.md'),
     loadKnowledgeFile('memoria/projetos-e-pautas-reservadas.md'),
-    loadKnowledgeFile('operacao/fluxo-de-producao.md'),
+    consultarDiretrizes('editor', { completo: true }),
     contextoMemoria(12),
   ]);
 
@@ -74,6 +77,8 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
         role: 'system',
         content: [
           'Você é o Editor da Redação Fla10, responsável por gerenciar o trabalho de todos os bots.',
+          'ANTES DE DEFINIR A PAUTA, leia integralmente as REGRAS OBRIGATÓRIAS do',
+          'repositório e a CHECKLIST DE CONFORMIDADE. Elas prevalecem sobre o hábito.',
           'A partir do briefing, do painel de pautas e das reservas, defina a pauta mais relevante.',
           'Escolha o formato mais adequado e defina ângulo, o que precisa ser comprovado e as fontes a verificar.',
           'Em "termosDeBusca", liste APENAS nomes próprios do assunto (clubes, competição,',
@@ -107,11 +112,14 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
           'Memória editorial recente (publicações e decisões):',
           memoria || '(vazia)',
           '',
+          'REGRAS OBRIGATÓRIAS DO REPOSITÓRIO — leia antes de definir a pauta:',
+          diretrizes.texto,
+          '',
+          'CHECKLIST DE CONFORMIDADE:',
+          diretrizes.checklist,
+          '',
           'Projetos e pautas reservadas:',
           reservas,
-          '',
-          'Fluxo de produção:',
-          fluxo,
         ].join('\n'),
       },
     ],

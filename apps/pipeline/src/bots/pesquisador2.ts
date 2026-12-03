@@ -1,5 +1,5 @@
 import { chatJSON } from '../lib/llm';
-import { loadKnowledgeFile } from '../lib/knowledge';
+import { consultarDiretrizes } from '../lib/diretrizes';
 import { searchWeb, fetchPage, lembrarTexto, extrairPalavrasChave, nomesProprios, filtrarRelevantes, pareceArtigo, janelaNoticias, dominioPrimario, dataPublicacaoDaPagina, dataNoCaminhoDaUrl, datasCoincidem, type SearchResult } from '../lib/search';
 import { dividirFrases, limparMarkdown, quoteUtil, pareceNavegacao, type Bloco } from '../lib/texto';
 import { track } from '../lib/logger';
@@ -128,6 +128,7 @@ async function complementarFatos(
   pauta: Pauta,
   alvoFontes: number,
   limiteFatos: number,
+  checklist: string,
 ): Promise<FatoDoModelo[]> {
   const porFonte = new Map<string, { titulo: string; indices: number[] }>();
   blocos.forEach((bloco, i) => {
@@ -165,6 +166,8 @@ async function complementarFatos(
             role: 'system',
             content: [
               'Você é o Pesquisador 2 da Redação Fla10.',
+              'Checklist de diretrizes consultadas:',
+              checklist,
               `Pauta: ${pauta.tituloProvisorio}. Ângulo: ${pauta.angulo}.`,
               `Esta é a matéria "${fonte.titulo}": extraia até 3 fatos que ELA sustenta.`,
               'Responda SOMENTE com JSON no formato:',
@@ -256,10 +259,9 @@ function citacoesLiterais(blocos: Bloco[]): string[] {
 export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   const inicio = Date.now();
 
-  const [pesquisaFontes, criterios] = await Promise.all([
-    loadKnowledgeFile('operacao/pesquisa-e-fontes.md'),
-    loadKnowledgeFile('fontes/criterios-de-confiabilidade.md'),
-  ]);
+  // Rotina bloqueante: a pesquisa profunda só começa depois de consultar as
+  // regras de pesquisa, apuração e confiabilidade de fontes do repositório.
+  const diretrizes = await consultarDiretrizes('pesquisador2', { completo: true });
 
   const queryAngulo = extrairPalavrasChave(pauta.angulo) || pauta.angulo;
 
@@ -694,6 +696,8 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
         role: 'system',
         content: [
           'Você é o Pesquisador 2 da Redação Fla10.',
+          'ANTES DE PESQUISAR, leia integralmente as REGRAS OBRIGATÓRIAS do repositório',
+          'e a CHECKLIST DE CONFORMIDADE. Elas prevalecem sobre o hábito de busca.',
           `Faça uma pesquisa profunda e levante todos os dados relevantes e suficientes (até ${limiteFatos} fatos).`,
           'Cada fato deve indicar os ÍNDICES das frases do texto fornecido que o sustentam.',
           'Distribua os fatos entre as fontes: no máximo 3 fatos da mesma matéria.',
@@ -803,11 +807,11 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
           `Texto das fontes (${blocos.length} frases numeradas):`,
           listaBlocos,
           '',
-          'Hierarquia de fontes:',
-          pesquisaFontes,
+          'REGRAS OBRIGATÓRIAS DO REPOSITÓRIO — leia antes de extrair:',
+          diretrizes.texto,
           '',
-          'Critérios de confiabilidade:',
-          criterios,
+          'CHECKLIST DE CONFORMIDADE:',
+          diretrizes.checklist,
         ].join('\n'),
       },
     ],
@@ -824,7 +828,14 @@ export async function pesquisar2(pauta: Pauta): Promise<Dossie> {
   let fatosCrus = data.fatos;
   if (pauta.formato === 'reportagem') {
     try {
-      fatosCrus = await complementarFatos(data.fatos, blocos, pauta, 5, limiteFatos);
+      fatosCrus = await complementarFatos(
+        data.fatos,
+        blocos,
+        pauta,
+        5,
+        limiteFatos,
+        diretrizes.checklist,
+      );
     } catch (erro) {
       console.log(`[pesquisador2] passada por fonte abortada: ${String(erro).slice(0, 160)}`);
     }

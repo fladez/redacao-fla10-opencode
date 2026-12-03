@@ -1,5 +1,5 @@
 import { chatJSON } from '../lib/llm';
-import { loadKnowledgeFile } from '../lib/knowledge';
+import { consultarDiretrizes } from '../lib/diretrizes';
 import { track } from '../lib/logger';
 import { verificarQuotes, fonteForaDaJanela, distanciaFonteDias, quoteSustentaNumeros } from '../lib/verificacao';
 import { dominioPrimario } from '../lib/search';
@@ -446,9 +446,10 @@ export async function apurar(
   // dentro do fato de outro autor precisa existir como fato próprio.
   completarGolsDoDossie(dossie);
 
-  const [apuracao, criterios, verificacao] = await Promise.all([
-    loadKnowledgeFile('manual/apuracao-e-integridade-factual.md'),
-    loadKnowledgeFile('fontes/criterios-de-confiabilidade.md'),
+  // Rotina bloqueante: o Apurador consulta as regras de apuração e os
+  // critérios de confiabilidade antes de classificar qualquer fato.
+  const [diretrizes, verificacao] = await Promise.all([
+    consultarDiretrizes('apurador', { completo: true }),
     verificarQuotes(dossie.fatos),
   ]);
 
@@ -470,6 +471,7 @@ export async function apurar(
         role: 'system',
         content: [
           'Você é o Apurador da Redação Fla10.',
+          'Antes de classificar, leia integralmente as REGRAS OBRIGATÓRIAS do repositório.',
           'Categorize cada afirmação do dossiê e devolva TODAS, uma a uma, sem omitir nenhuma.',
           'Use o índice do fato conforme a lista fornecida.',
           '- confirmada: fonte confiável apropriada ao fato',
@@ -522,11 +524,8 @@ export async function apurar(
             );
           }),
           '',
-          'Regras de apuração:',
-          apuracao,
-          '',
-          'Critérios de confiabilidade:',
-          criterios,
+          'REGRAS OBRIGATÓRIAS DO REPOSITÓRIO — leia antes de classificar:',
+          diretrizes.texto,
         ].join('\n'),
       },
     ],
@@ -734,7 +733,7 @@ export async function apurar(
   }
 
   const { fatos: resolvidos, divergencias, tokens: t2, costUsd: c2, model: m2 } =
-    await detectarEResolverDivergencias(semProximo);
+    await detectarEResolverDivergencias(semProximo, diretrizes.checklist);
 
   const resultado: Dossie = {
     ...dossie,
@@ -760,6 +759,7 @@ type Divergencia = Fato['divergencias'][number];
 
 async function detectarEResolverDivergencias(
   fatos: Fato[],
+  checklist: string,
 ): Promise<{
   fatos: Fato[];
   divergencias: Divergencia[];
@@ -798,6 +798,7 @@ async function detectarEResolverDivergencias(
           content: [
             'Você é um apurador. Identifique pares de fatos que divergem sobre o MESMO fato específico',
             '(ex.: placar diferente, data diferente, número contraditório).',
+            ...(checklist ? ['Checklist de diretrizes consultadas:', checklist] : []),
             'Não considere divergência fatos que apenas mencionam a mesma equipe ou pessoa.',
             'Retorne os pares pelos índices. Se não houver divergências, retorne lista vazia.',
           ].join('\n'),

@@ -1,4 +1,5 @@
 import { chatJSON } from '../lib/llm';
+import { consultarDiretrizes } from '../lib/diretrizes';
 import { searchWeb } from '../lib/search';
 import { track } from '../lib/logger';
 import { numerosObrigatoriosDaPauta } from '../lib/checagens';
@@ -17,10 +18,12 @@ export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
   const consulta =
     (pautaEditor.termosDeBusca ?? []).filter(Boolean).join(' ') || tema;
 
-  // A consulta usa os nomes próprios do Editor, não o título editorial: o
-  // título ("prévia do confronto no Couto Pereira") recupera página de placar
-  // e ingresso, não a notícia que sustenta o ângulo.
-  const resultados = await searchWeb(`${consulta} notícias`, 10);
+  // Rotina bloqueante: a prospecção só começa depois de consultar as regras de
+  // pesquisa, gestão de pautas e confiabilidade de fontes do repositório.
+  const [diretrizes, resultados] = await Promise.all([
+    consultarDiretrizes('pesquisador1', { completo: true }),
+    searchWeb(`${consulta} notícias`, 10),
+  ]);
   const lista = resultados
     .map((r, i) => `${i + 1}. ${r.title} (${r.source})\n   ${r.snippet}\n   ${r.url}`)
     .join('\n');
@@ -32,6 +35,8 @@ export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
         role: 'system',
         content: [
           'Você é o Pesquisador 1 da Redação Fla10.',
+          'ANTES DE PROSPECTAR, leia integralmente as REGRAS OBRIGATÓRIAS do repositório',
+          'e a CHECKLIST DE CONFORMIDADE. Elas prevalecem sobre o hábito de busca.',
           'Prospecte assuntos e tendências. Escolha UM assunto com maior potencial jornalístico.',
           'O tema recebido é o assunto da pauta: escolha o melhor ângulo DENTRO dele.',
           'Não troque de jogo, de adversário nem de episódio por outro resultado mais recente.',
@@ -51,6 +56,8 @@ export async function pesquisar1(pautaEditor: Pauta): Promise<Pauta> {
       {
         role: 'user',
         content:
+          `REGRAS OBRIGATÓRIAS DO REPOSITÓRIO — leia antes de responder:\n${diretrizes.texto}\n\n` +
+          `CHECKLIST DE CONFORMIDADE:\n${diretrizes.checklist}\n\n` +
           `Tema: ${tema}\n` +
           `Ângulo do Editor: ${pautaEditor.angulo}\n` +
           `O que comprovar (Editor): ${pautaEditor.oQueComprovar ?? 'não especificado'}\n\n` +

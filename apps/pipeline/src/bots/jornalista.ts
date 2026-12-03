@@ -1,5 +1,5 @@
 import { chatJSON } from '../lib/llm';
-import { loadKnowledgeFile } from '../lib/knowledge';
+import { consultarDiretrizes } from '../lib/diretrizes';
 import { searchKnowledge } from '../lib/rag';
 import { track } from '../lib/logger';
 import { FORMATOS, exigenciasDoFormato } from '../lib/formatos';
@@ -130,10 +130,10 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
   const inicio = Date.now();
   const formato = FORMATOS[pauta.formato];
 
-  const [identidade, estilo, modeloFormato, exemplos] = await Promise.all([
-    loadKnowledgeFile('identidade/identidade-editorial.md'),
-    loadKnowledgeFile('manual/estilo-e-formatacao.md'),
-    loadKnowledgeFile(formato.arquivo),
+  // Rotina bloqueante: o Jornalista só recebe o prompt depois de consultar as
+  // regras de redação do repositório e o manual do formato escolhido.
+  const [diretrizes, exemplos] = await Promise.all([
+    consultarDiretrizes('jornalista', { formato: pauta.formato, completo: true }),
     searchKnowledge(`exemplos de matérias no formato ${pauta.formato}`, 3, 'exemplos/pautas/'),
   ]);
 
@@ -181,6 +181,9 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
         content: [
           'Você é o Jornalista da Redação Fla10.',
           `Escreva uma matéria no formato ${pauta.formato}.`,
+          'Antes de escrever, leia integralmente as REGRAS OBRIGATÓRIAS do repositório',
+          `(formato ${pauta.formato}) e a CHECKLIST DE CONFORMIDADE. Elas prevalecem`,
+          'sobre qualquer hábito de escrita. Não comece o texto sem aplicar cada item.',
           'Use EXCLUSIVAMENTE os fatos confirmados e de contexto do dossiê.',
           'Informações atribuídas devem ser identificadas como tais.',
           'Nunca invente fatos, números, declarações ou cenas.',
@@ -307,14 +310,11 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
               : (formato.extensao ?? '')
           }`,
           '',
-          'Identidade editorial:',
-          identidade,
+          'REGRAS OBRIGATÓRIAS DO REPOSITÓRIO — leia antes de escrever:',
+          diretrizes.texto,
           '',
-          'Estilo e formatação:',
-          estilo,
-          '',
-          'Modelo do formato:',
-          modeloFormato,
+          'CHECKLIST DE CONFORMIDADE:',
+          diretrizes.checklist,
           '',
           'Exemplos de matérias (few-shot):',
           exemplos.length ? exemplos.join('\n---\n') : '(não disponível)',
