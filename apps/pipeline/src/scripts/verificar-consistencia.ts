@@ -14,6 +14,7 @@ import {
   discursoMetaNoTexto,
   faixaPalavras,
   fatosNaoAproveitados,
+  limparFrasesDePreenchimento,
   normalizarFormatacao,
   removerResumoDoCorpo,
   verificarCronologiaDoDossie,
@@ -1247,6 +1248,21 @@ console.log('18) Ficha no corpo, nomes próprios e data numérica');
       'texto original é preservado quando o modelo falha',
     );
   }
+
+  // O texto precisa narrar o fato, não a apuração: frases de preenchimento e
+  // ressalvas genéricas são cortadas antes da revisão.
+  ok(
+    limparFrasesDePreenchimento(
+      'O Flamengo venceu o jogo. A continuidade do atacante não foi informada entre os fatos disponíveis, por isso não cabe projetar sua situação. Pedro marcou duas vezes.',
+    ) === 'O Flamengo venceu o jogo. Pedro marcou duas vezes.',
+    'limpeza remove meta-discurso e preserva frases factuais',
+  );
+  ok(
+    limparFrasesDePreenchimento(
+      'Essa marca não explica, por si só, a campanha. O time fez 76 gols.',
+    ) === 'O time fez 76 gols.',
+    'limpeza remove ressalva genérica',
+  );
 
   // Página de jogo do sub-17 não é o profissional, ainda que o título diga
   // "Série A": o caminho da URL é o único sinal na busca.

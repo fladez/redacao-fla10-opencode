@@ -4,7 +4,14 @@ import { searchKnowledge } from '../lib/rag';
 import { track } from '../lib/logger';
 import { FORMATOS, exigenciasDoFormato } from '../lib/formatos';
 import { completarFicha } from '../lib/ficha';
-import { contarPalavras, faixaDoDossie, fatosNaoAproveitados, normalizarFormatacao, verificarRepeticoes } from '../lib/checagens';
+import {
+  contarPalavras,
+  faixaDoDossie,
+  fatosNaoAproveitados,
+  limparFrasesDePreenchimento,
+  normalizarFormatacao,
+  verificarRepeticoes,
+} from '../lib/checagens';
 import { DraftLLMSchema, ExpansaoSchema } from './schemas';
 import { EXEMPLO_DRAFT } from './exemplos';
 import type { Draft, Dossie, Fato, Pauta } from '@newsroom/types';
@@ -82,6 +89,20 @@ function fatosUnicos(fatos: Fato[]): Fato[] {
 
 function contarRepeticoes(corpo: string): number {
   return verificarRepeticoes(corpo).length;
+}
+
+type SecaoDraft = { subtitulo?: string; paragrafos: string[] };
+
+/** Aplica a limpeza frase a frase e descarta parágrafos/seções que ficaram vazios. */
+function limparSecoes(secoes: SecaoDraft[]): SecaoDraft[] {
+  return secoes
+    .map((secao) => ({
+      ...secao,
+      paragrafos: secao.paragrafos
+        .map((paragrafo) => limparFrasesDePreenchimento(paragrafo))
+        .filter((paragrafo) => paragrafo.length > 0),
+    }))
+    .filter((secao) => secao.paragrafos.length > 0);
 }
 
 /**
@@ -258,6 +279,11 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           'Não invente partidas, adversários, datas ou transmissões. Só chame alguém de',
           '"próximo adversário" quando o dossiê trouxer esse jogo com data; havendo mais de',
           'um, fique com o de data mais próxima.',
+          'ANTES DE RESPONDER, corte toda frase que fale da apuração, do dossiê, do que',
+          'falta ou do que o dado não prova. Exemplos proibidos: "não foi informado",',
+          '"sem antecipar", "não define", "não determina", "por si só", "serve como',
+          'parâmetro", "não se confunde". Se a frase só explica o que o texto evita, ela',
+          'não entra. Prefira omitir a comentar a ausência.',
           'Formatação Fla10: subtítulos internos em <h3>, um <br> após cada </h3>,',
           'e <br><br> ao fim de cada parágrafo do corpo.',
           'Preencha o campo resumoParaIa com 2 a 3 frases; não inclua o resumo no corpo.',
@@ -322,7 +348,9 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
     ],
   });
 
-  let secoes = data.secoes;
+  // A limpeza entra antes da checagem de tamanho: se cortar frase de enfeite,
+  // a expansão seguinte repõe o volume com fato novo, não com a ressalva.
+  let secoes = limparSecoes(data.secoes);
   let tokensTotal = tokens;
   let costTotal = costUsd;
   let modeloFinal = model;
@@ -384,6 +412,8 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
                 'Proibido transformar título de reportagem-fonte em frase do texto.',
                 'Proibido escrever sobre o dossiê ou sobre informações ausentes:',
                 'narre apenas o que os fatos sustentam.',
+                'Proibido comentar o que o dado não prova, o que falta ou o que o texto',
+                'evita ("não define", "não determina", "por si só", "sem antecipar").',
                 ...(tentativa > 1
                   ? [
                       'A tentativa anterior não acrescentou parágrafos suficientes. Desta vez,',
@@ -438,7 +468,8 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
           alvo.paragrafos.push(paragrafo);
         }
 
-        const expandido = buildHtmlBody(novas);
+        const novasLimpas = limparSecoes(novas);
+        const expandido = buildHtmlBody(novasLimpas);
         const palavrasExpandido = contarPalavras(expandido);
         if (palavrasExpandido <= atual) {
           console.log(
@@ -457,7 +488,7 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
         console.log(
           `[jornalista] expansão ${tentativa}: ${atual} → ${palavrasExpandido} palavras`,
         );
-        secoes = novas;
+        secoes = novasLimpas;
       } catch (err) {
         console.warn(`[jornalista] expansão falhou: ${(err as Error).message.slice(0, 120)}`);
         break;
@@ -465,7 +496,7 @@ export async function escrever(pauta: Pauta, dossie: Dossie): Promise<Draft> {
     }
   }
 
-  const corpoFinal = normalizarFormatacao(buildHtmlBody(secoes));
+  const corpoFinal = normalizarFormatacao(buildHtmlBody(limparSecoes(secoes)));
   const fichaFinal = ['onde_assistir', 'pre_jogo', 'pos_jogo'].includes(pauta.formato)
     ? completarFicha(data.fichaTecnica, corpoFinal)
     : data.fichaTecnica;

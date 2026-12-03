@@ -1010,6 +1010,55 @@ const RESSALVAS_GENERICAS: Array<[RegExp, string]> = [
   [/\bs[óo] o tempo dir[áa]\b/, 'só o tempo dirá'],
 ];
 
+/**
+ * Frases que não informam: comentam a apuração, fazem ressalva genérica ou
+ * anunciam o óbvio. O prompt já as proíbe, mas o modelo as reintroduz; a
+ * limpeza determinística garante que não cheguem ao Gate 2.
+ */
+const FRASES_DE_PREENCHIMENTO: RegExp[] = [
+  /\b(?:o dossi[êe]|o material (?:fornecido|dispon[íi]vel)|as fontes (?:fornecidas|dispon[íi]veis)|os dados dispon[íi]veis)\b/i,
+  /\b(?:n[ãa]o foi (?:informad[ao]|divulgad[ao])|n[ãa]o h[áa] (?:informa[çc][ãa]o|dados)|informa[çc][ãa]o confirmada|dado confirmado|condi[çc][ãa]o confirmada)\b/i,
+  /\bsem antecipar\b/i,
+  /\bn[ãa]o cabe (?:projetar|antecipar|tratar)\b/i,
+  /\bn[ãa]o (?:define|definem|determina|determinam|explica|explicam)\b/i,
+  /\bn[ãa]o (?:garante|garantem|substitui|substituem)\b/i,
+  /\b(?:segue|permanece|continua) (?:aberta|em aberto)\b/i,
+  /\bsem (?:transformar|tratar) [^.]{0,60} em previs[ãa]o\b/i,
+  /\bn[ãa]o se confunde\b/i,
+  /\bo dado n[ãa]o substitui\b/i,
+  /\bsem que seja necess[áa]rio\b/i,
+  /\bser[áa] definido em campo\b/i,
+  /\bcomp[õo]em o quadro\b/i,
+  /\bsem atribuir\b/i,
+  /\bsem que isso determine\b/i,
+  /\bsem que o jogo dependa\b/i,
+  /\bn[ãa]o autoriza(?:m)?\b/i,
+  /\bn[ãa]o deve ser confundid[ao]\b/i,
+  /\bsem alterar o dado\b/i,
+  /\bsem necessidade de\b/i,
+  /\bsem exigir que\b/i,
+  /\bn[ãa]o depende de atribuir\b/i,
+  /\bo ponto confirmado\b/i,
+  /\bcaracter[íi]sticas que n[ãa]o est[ãa]o estabelecidas\b/i,
+  /\bfatores verific[áa]veis\b/i,
+  /\bserve como par[âa]metro\b/i,
+  /\bn[ãa]o permitem? (?:projetar|prever|antecipar)\b/i,
+];
+
+/**
+ * Remove as frases de preenchimento de um parágrafo, preservando o restante.
+ * Frases factuais que apenas contêm uma ressalva no fim também são cortadas:
+ * a expansão posterior repõe o tamanho com fato novo, não com a ressalva.
+ */
+export function limparFrasesDePreenchimento(texto: string): string {
+  const frases = texto.split(/(?<=[.!?])\s+/);
+  return frases
+    .filter((frase) => !FRASES_DE_PREENCHIMENTO.some((padrao) => padrao.test(frase)))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** Duas ou mais ressalvas genéricas: o texto comenta a incerteza em vez do fato. */
 export function verificarRessalvas(corpo: string): Problema[] {
   const base = normalizar(textoPlano(corpo));
