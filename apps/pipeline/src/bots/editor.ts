@@ -68,6 +68,7 @@ export async function editorPlanejar(briefing: string): Promise<Pauta> {
 
   const { data, tokens, costUsd, model } = await chatJSON({
     schema: PautaLLMSchema,
+    model: process.env.LLM_MODEL_EDITOR,
     messages: [
       {
         role: 'system',

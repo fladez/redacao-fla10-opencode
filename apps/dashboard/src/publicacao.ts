@@ -16,7 +16,10 @@ import type { Execucao } from './db';
 async function capaDaExecucao(execucao: Execucao): Promise<ImagemCapa | null> {
   if (!execucao.dossie) return null;
   const fontes = execucao.dossie.fatos.flatMap((fato) => fato.fontes ?? []);
-  return descobrirImagemCapa(fontes, execucao.dossie.links ?? [], { orcamentoMs: 10_000 });
+  return descobrirImagemCapa(fontes, execucao.dossie.links ?? [], {
+    orcamentoMs: 10_000,
+    assunto: execucao.pacote?.titulo ?? execucao.pauta?.tituloProvisorio ?? execucao.tema,
+  });
 }
 
 /**
@@ -42,6 +45,9 @@ export async function payloadDaExecucao(
     publicadoEm: publicadoEm ?? null,
     imagemUrl: capa?.url ?? null,
     imagemCredito: capa?.credito ?? null,
+    // Enquanto a redação está em validação, todo envio entra como rascunho.
+    // Para publicar de verdade, defina PUBLICAR_NO_SITE=true no .env.
+    publicar: process.env.PUBLICAR_NO_SITE === 'true',
   });
 }
 

@@ -94,7 +94,9 @@ export async function carregarPayloadPublicacao(
         return validadas.success ? validadas.data : [];
       });
 
-      const capa = await descobrirImagemCapa(fontes, linha.dossie?.links ?? []);
+      const capa = await descobrirImagemCapa(fontes, linha.dossie?.links ?? [], {
+        assunto: pacote.titulo,
+      });
       if (capa) {
         imagemUrl = capa.url;
         imagemCredito = imagemCredito ?? capa.credito;
@@ -105,7 +107,8 @@ export async function carregarPayloadPublicacao(
 
     return montarPayloadPublicacao(pacote, {
       editoria: linha.pauta?.editoria ?? null,
-      publicar: opcoes.publicar ?? true,
+      // Padrão seguro: rascunho. O operador precisa pedir a publicação.
+      publicar: opcoes.publicar ?? false,
       imagemUrl,
       imagemCredito,
       aprovadoEm: linha.decisao_gate2?.em ?? null,

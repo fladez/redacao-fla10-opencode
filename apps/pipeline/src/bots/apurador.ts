@@ -463,6 +463,7 @@ export async function apurar(
 
   const { data, tokens: t1, costUsd: c1, model: m1 } = await chatJSON({
     schema: CategorizacaoSchema,
+    model: process.env.LLM_MODEL_APURADOR,
     maxTokens: 8000,
     messages: [
       {
@@ -769,7 +770,11 @@ async function detectarEResolverDivergencias(
   const divergencias: Divergencia[] = [];
   let tokens = 0;
   let costUsd = 0;
-  let model = process.env.LLM_MODEL ?? process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
+  let model =
+    process.env.LLM_MODEL_APURADOR ??
+    process.env.LLM_MODEL ??
+    process.env.OPENAI_MODEL ??
+    'gpt-4o-mini';
 
   if (fatos.length < 2) {
     return { fatos, divergencias, tokens, costUsd, model };
@@ -785,6 +790,7 @@ async function detectarEResolverDivergencias(
   try {
     resposta = await chatJSON({
       schema: DivergenciasSchema,
+      model: process.env.LLM_MODEL_APURADOR,
       maxTokens: 4000,
       messages: [
         {

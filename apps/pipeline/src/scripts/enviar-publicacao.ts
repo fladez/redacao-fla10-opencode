@@ -5,7 +5,8 @@
 // documento em vez de duplicar.
 //
 // Uso:
-//   pnpm publicar:enviar -- --execucao <uuid>
+//   pnpm publicar:enviar -- --execucao <uuid>              # rascunho
+//   pnpm publicar:enviar -- --execucao <uuid> --publicar   # aparece no site
 //   pnpm publicar:enviar -- --execucao <uuid> --dry-run
 //   pnpm publicar:enviar -- --execucao <uuid> --url https://fla10.news
 //
@@ -128,7 +129,7 @@ function resumo(payload: PayloadPublicacao, url: string): void {
 async function main(): Promise<void> {
   const execucaoId = argumento('execucao') ?? argumento('id');
   if (!execucaoId) {
-    console.error('Uso: pnpm publicar:enviar -- --execucao <uuid> [--dry-run] [--rascunho] [--url <base>] [--sem-imagem]');
+    console.error('Uso: pnpm publicar:enviar -- --execucao <uuid> [--publicar] [--dry-run] [--url <base>] [--sem-imagem]');
     process.exitCode = 1;
     return;
   }
@@ -137,7 +138,7 @@ async function main(): Promise<void> {
     imagemUrl: argumento('imagem') ?? null,
     imagemCredito: argumento('credito-imagem') ?? null,
     buscarImagem: !temFlag('sem-imagem'),
-    publicar: !temFlag('rascunho'),
+    publicar: temFlag('publicar'),
   });
 
   const base = (

@@ -23,6 +23,11 @@ export interface OpcoesImagemCapa {
   orcamentoMs?: number;
   /** Quantas páginas tentar, no máximo. */
   maxPaginas?: number;
+  /**
+   * Título/tema da matéria. Quando informado, só aceita páginas cujo título
+   * cite um dos nomes próprios do assunto — evita capa de outro clube/partida.
+   */
+  assunto?: string | null;
 }
 
 const PRIORIDADE: Record<HierarquiaFonte, number> = {
@@ -137,6 +142,69 @@ function paginaIgnorada(url: string): boolean {
   }
 }
 
+/**
+ * Palavras capitalizadas que aparecem em títulos sem identificar o assunto.
+ * A lista é aplicada só na extração dos nomes próprios; não filtra o texto.
+ */
+const PALAVRAS_GENERICAS = new Set([
+  'veja', 'vejao', 'como', 'onde', 'assista', 'confira', 'saiba', 'entenda',
+  'analise', 'empate', 'vitoria', 'derrota', 'jogo', 'jogos', 'partida',
+  'ultima', 'ultimo', 'primeira', 'primeiro', 'segunda', 'segundo', 'terceira',
+  'rodada', 'temporada', 'retrospectiva', 'especial', 'exclusivo', 'urgente',
+  'brasileirao', 'brasileiro', 'campeonato', 'copa', 'libertadores', 'mundial',
+  'serie', 'tabela', 'classificacao', 'noticias', 'noticia', 'futebol',
+  'fla10', 'g1', 'ge', 'globo', 'espn', 'lance', 'uol', 'terra', 'folha',
+]);
+
+function normalizarTermo(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+/** Nomes próprios do assunto (clubes, pessoas, competições específicas). */
+function termosDoAssunto(assunto?: string | null): string[] {
+  if (!assunto) return [];
+  const termos = new Set<string>();
+  for (const palavra of assunto.match(/[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9]+/g) ?? []) {
+    if (!/^[A-ZÀ-Ý]/.test(palavra)) continue;
+    const normalizada = normalizarTermo(palavra);
+    if (normalizada.length < 4 || PALAVRAS_GENERICAS.has(normalizada)) continue;
+    termos.add(normalizada);
+  }
+  return [...termos];
+}
+
+function tituloCombina(titulo: string | undefined | null, termos: string[]): boolean {
+  if (!termos.length) return true;
+  if (!titulo) return false;
+  const normalizado = normalizarTermo(titulo);
+  return termos.some((termo) => normalizado.includes(termo));
+}
+
+/**
+ * A página declara outro assunto? Só rejeita quando o título social cita um
+ * nome próprio diferente do tema — títulos genéricos ("GE", "Futebol") passam.
+ */
+function tituloDeOutroAssunto(titulo: string | undefined | null, termos: string[]): boolean {
+  if (!termos.length || !titulo) return false;
+  if (tituloCombina(titulo, termos)) return false;
+  return termosDoAssunto(titulo).length > 0;
+}
+
+/** Título social declarado pela própria página, para conferir o assunto. */
+function tituloSocial(html: string): string | null {
+  for (const achado of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const atributos = atributosDaTag(achado[0]);
+    const chave = (atributos.property ?? atributos.name ?? '').toLowerCase();
+    if ((chave === 'og:title' || chave === 'twitter:title') && atributos.content) {
+      return atributos.content.trim();
+    }
+  }
+  return null;
+}
+
 export function creditoDaFonte(urlPagina: string): string {
   let host: string;
   try {
@@ -232,7 +300,7 @@ interface Candidato {
   origem: string;
 }
 
-function candidatos(fontes: Fonte[], links: string[] = []): Candidato[] {
+function candidatos(fontes: Fonte[], links: string[] = [], termos: string[] = []): Candidato[] {
   const vistos = new Set<string>();
   const lista: Candidato[] = [];
 
@@ -243,6 +311,9 @@ function candidatos(fontes: Fonte[], links: string[] = []): Candidato[] {
       normalizada.hash = '';
       const chave = normalizada.toString();
       if (vistos.has(chave) || paginaIgnorada(chave)) continue;
+      // Com assunto definido, a página precisa citar um nome próprio do tema:
+      // um blog ao vivo da rodada não serve de capa para a partida do Flamengo.
+      if (!tituloCombina(fonte.titulo, termos)) continue;
       vistos.add(chave);
       lista.push({ url: chave, hierarquia: fonte.hierarquia, origem: fonte.titulo });
     } catch {
@@ -250,17 +321,20 @@ function candidatos(fontes: Fonte[], links: string[] = []): Candidato[] {
     }
   }
 
-  for (const link of links) {
-    try {
-      const normalizada = new URL(link);
-      if (normalizada.protocol !== 'https:') continue;
-      normalizada.hash = '';
-      const chave = normalizada.toString();
-      if (vistos.has(chave) || paginaIgnorada(chave)) continue;
-      vistos.add(chave);
-      lista.push({ url: chave, hierarquia: 'jornalistica', origem: 'link do dossiê' });
-    } catch {
-      // ignora
+  // Links sem título não permitem conferir o assunto; só entram sem filtro.
+  if (!termos.length) {
+    for (const link of links) {
+      try {
+        const normalizada = new URL(link);
+        if (normalizada.protocol !== 'https:') continue;
+        normalizada.hash = '';
+        const chave = normalizada.toString();
+        if (vistos.has(chave) || paginaIgnorada(chave)) continue;
+        vistos.add(chave);
+        lista.push({ url: chave, hierarquia: 'jornalistica', origem: 'link do dossiê' });
+      } catch {
+        // ignora
+      }
     }
   }
 
@@ -281,10 +355,11 @@ export async function descobrirImagemCapa(
   const orcamentoMs = opcoes.orcamentoMs ?? 15_000;
   const maxPaginas = opcoes.maxPaginas ?? 5;
 
-  const lista = candidatos(fontes, links).slice(0, maxPaginas);
+  const termos = termosDoAssunto(opcoes.assunto);
+  const lista = candidatos(fontes, links, termos).slice(0, maxPaginas);
   if (!lista.length) return null;
 
-  const chave = lista.map((item) => item.url).join('|');
+  const chave = `${termos.join(',')}|${lista.map((item) => item.url).join('|')}`;
   const agora = Date.now();
   const emCache = cache.get(chave);
   if (emCache && emCache.expiraEm > agora) return emCache.valor;
@@ -298,6 +373,10 @@ export async function descobrirImagemCapa(
     try {
       const html = await baixarHtml(pagina.url, Math.min(timeoutMs, limite - Date.now()));
       if (!html) continue;
+
+      // Mesmo que o título do dossiê combine, a página pode ser de outro jogo.
+      const tituloPagina = tituloSocial(html);
+      if (tituloDeOutroAssunto(tituloPagina, termos)) continue;
 
       for (const declarada of imagensDeclaradas(html).slice(0, 3)) {
         if (Date.now() >= limite) break;
